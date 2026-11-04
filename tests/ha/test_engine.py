@@ -11,7 +11,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import pathlib
+import struct
 import sys
 import zipfile
 from typing import Any
@@ -230,7 +232,7 @@ def _wheel_bytes(payload: bytes = LIBRARY) -> bytes:
     """A wheel holding ``payload`` where this machine's library belongs."""
     from custom_components.needle_assist.needle_engine.agent import fetch
 
-    member = "needle/" + fetch._lib_name_for(fetch._platform_tag())
+    member = "needle/" + fetch._lib_name_for(engine_lib._platform_tag())
     wheel = io.BytesIO()
     with zipfile.ZipFile(wheel, "w") as archive:
         archive.writestr(member, payload)
@@ -249,10 +251,9 @@ def pinned(monkeypatch: pytest.MonkeyPatch) -> bytes:
     the table is pointed at the stand-in instead. What is under test is that
     the table is consulted, not what is in it.
     """
-    from custom_components.needle_assist.needle_engine.agent import fetch
 
     wheel = _wheel_bytes()
-    monkeypatch.setitem(engine_lib._PINNED, fetch._platform_tag(),
+    monkeypatch.setitem(engine_lib._PINNED, engine_lib._platform_tag(),
                         engine_lib._Pin(_sha(wheel), _sha(LIBRARY)))
     return wheel
 
@@ -272,30 +273,108 @@ def _on_disk(tmp_path: pathlib.Path, payload: bytes) -> pathlib.Path:
     return target
 
 
+def _elf(interpreter: bytes, *, is_64: bool = True) -> bytes:
+    """A minimal ELF executable whose only program header is PT_INTERP."""
+    magic = b"\x7fELF"
+    if is_64:
+        header = (magic + bytes([2, 1, 1]) + bytes(9)
+                  + struct.pack("<HHIQQQIHHHHHH",
+                                2, 62, 1, 0, 64, 0, 0, 64, 56, 1, 0, 0, 0))
+        program = struct.pack("<IIQQQQQQ", 3, 4, 120, 0, 0,
+                              len(interpreter) + 1, len(interpreter) + 1, 1)
+    else:
+        header = (magic + bytes([1, 1, 1]) + bytes(9)
+                  + struct.pack("<HHIIIIIHHHHHH",
+                                2, 3, 1, 0, 52, 0, 0, 52, 32, 1, 0, 0, 0))
+        program = struct.pack("<IIIIIIII", 3, 84, 0, 0,
+                              len(interpreter) + 1, len(interpreter) + 1, 4, 1)
+    return header + program + interpreter + b"\0"
+
+
+@pytest.mark.parametrize("is_64", [True, False])
+@pytest.mark.parametrize("loader", [b"/lib/ld-musl-x86_64.so.1",
+                                    b"/lib64/ld-linux-x86-64.so.2"])
+def test_the_elf_interpreter_is_read_from_the_program_header(
+    tmp_path: pathlib.Path, loader: bytes, is_64: bool
+) -> None:
+    binary = tmp_path / "python3"
+    binary.write_bytes(_elf(loader, is_64=is_64))
+    assert engine_lib._elf_interpreter(str(binary)) == loader.decode()
+
+
+def test_something_that_is_not_elf_has_no_interpreter(
+    tmp_path: pathlib.Path
+) -> None:
+    script = tmp_path / "python3"
+    script.write_bytes(b"#!/bin/sh\nexec python3.14 \"$@\"\n")
+    assert engine_lib._elf_interpreter(str(script)) is None
+    assert engine_lib._elf_interpreter(str(tmp_path / "missing")) is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads this machine's ELF")
+def test_this_machine_is_read_from_its_own_interpreter() -> None:
+    """The CI runner is glibc, and its Python names ld-linux itself."""
+    interpreter = engine_lib._elf_interpreter(os.path.realpath(sys.executable))
+    libc = engine_lib._libc()
+    if interpreter is not None:
+        assert libc.evidence == f"ELF interpreter {interpreter}"
+    assert libc.name == ("musl" if "musl" in (interpreter or "") else "glibc")
+
+
 @pytest.mark.parametrize(
-    ("libc_ver", "maps", "musl"),
+    ("interpreter", "libc_ver", "maps", "musl_loader", "expected"),
     [
-        # Python 3.14 on Alpine (Home Assistant OS): libc_ver names musl itself
-        (("musl", "1"), b"", True),
-        (("glibc", "2.41"), b"", False),
-        # Python 3.13 and older on Alpine: libc_ver is empty, /proc/self/maps decides
-        (("", ""), b"7f00 r-xp /lib/ld-musl-x86_64.so.1", True),
-        (("", ""), b"7f00 r-xp /lib/x86_64-linux-gnu/libc.so.6", False),
+        # Issue #1: Home Assistant OS on Python 3.14. libc_ver names musl, and
+        # the code before 1.10.3 read any answer at all as glibc.
+        ("/lib/ld-musl-x86_64.so.1", ("musl", "1"), b"", False, "musl"),
+        # The same machine with the binary unreadable: libc_ver still decides.
+        (None, ("musl", "1"), b"", False, "musl"),
+        # libc_ver answers something that is neither name - the 1.10.3 code
+        # took that for glibc too. It is skipped, and the maps decide.
+        (None, ("libc", ""), b"7f00 r-xp /lib/ld-musl-x86_64.so.1", False, "musl"),
+        # Python 3.13 and older on Alpine: libc_ver is empty.
+        (None, ("", ""), b"7f00 r-xp /lib/ld-musl-x86_64.so.1", False, "musl"),
+        # Nothing readable at all, but a musl loader is installed.
+        (None, ("", ""), b"", True, "musl"),
+        # glibc, from every source in turn.
+        ("/lib64/ld-linux-x86-64.so.2", ("musl", "1"), b"", True, "glibc"),
+        (None, ("glibc", "2.41"), b"", False, "glibc"),
+        (None, ("", ""), b"7f00 r-xp /lib/x86_64-linux-gnu/libc.so.6", True,
+         "glibc"),
+        (None, ("", ""), b"", False, "glibc"),
     ],
 )
-def test_musl_is_recognised_on_every_python(
-    monkeypatch: pytest.MonkeyPatch, libc_ver: tuple[str, str], maps: bytes, musl: bool
+def test_musl_is_recognised_whatever_python_says(
+    monkeypatch: pytest.MonkeyPatch,
+    interpreter: str | None,
+    libc_ver: tuple[str, str],
+    maps: bytes,
+    musl_loader: bool,
+    expected: str,
 ) -> None:
     """A glibc wheel on Alpine fails to load: ld-linux-x86-64.so.2 is missing."""
-    from custom_components.needle_assist.needle_engine.agent import fetch
+    monkeypatch.setattr(engine_lib.sys, "platform", "linux")
+    monkeypatch.setattr(engine_lib, "_elf_interpreter", lambda path: interpreter)
+    monkeypatch.setattr(engine_lib.platform, "libc_ver", lambda: libc_ver)
+    monkeypatch.setattr(engine_lib.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(
+        engine_lib.glob, "glob",
+        lambda pattern: ["/lib/ld-musl-x86_64.so.1"] if musl_loader else [])
+    real_open = open
 
-    monkeypatch.setattr(fetch.sys, "platform", "linux")
-    monkeypatch.setattr(fetch.platform, "libc_ver", lambda: libc_ver)
-    monkeypatch.setattr("builtins.open", lambda *a, **k: io.BytesIO(maps))
-    assert fetch._is_musl() is musl
-    monkeypatch.setattr(fetch.platform, "machine", lambda: "x86_64")
-    expected = "musllinux_1_2_x86_64" if musl else "manylinux2014_x86_64"
-    assert fetch._platform_tag() == expected
+    def fake_open(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if path == "/proc/self/maps":
+            if not maps:
+                raise OSError("no procfs")
+            return io.BytesIO(maps)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", fake_open)
+    assert engine_lib._libc().name == expected
+    family = "musllinux_1_2_" if expected == "musl" else "manylinux2014_"
+    assert engine_lib._platform_tag() == family + "x86_64"
+    assert engine_lib._wheel_for_this_machine().url.endswith(
+        f"cactus_needle-2.0.2-py3-none-{family}x86_64.whl")
 
 
 def test_the_wheel_comes_from_one_fixed_commit_not_from_main() -> None:
@@ -360,10 +439,9 @@ def test_a_library_that_is_not_the_release_is_refused_even_in_the_right_wheel(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Both digests are checked: the wheel's alone would trust its contents."""
-    from custom_components.needle_assist.needle_engine.agent import fetch
 
     wheel = _wheel_bytes(b"a different library")
-    monkeypatch.setitem(engine_lib._PINNED, fetch._platform_tag(),
+    monkeypatch.setitem(engine_lib._PINNED, engine_lib._platform_tag(),
                         engine_lib._Pin(_sha(wheel), _sha(LIBRARY)))
 
     with (
@@ -378,9 +456,8 @@ def test_a_library_that_is_not_the_release_is_refused_even_in_the_right_wheel(
 def test_a_platform_with_no_digest_gets_no_engine(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from custom_components.needle_assist.needle_engine.agent import fetch
 
-    monkeypatch.delitem(engine_lib._PINNED, fetch._platform_tag())
+    monkeypatch.delitem(engine_lib._PINNED, engine_lib._platform_tag())
 
     with (
         patch("urllib.request.urlopen", side_effect=AssertionError("downloaded!")),

@@ -59,6 +59,15 @@ survive updates - downloads it with `urllib` if it is missing, and points the
 override at it. `fetch_library` is therefore never called and its
 `huggingface_hub` import never executes.
 
+A third is a bug, and it is not patched either. `fetch._is_musl` reads any
+answer from `platform.libc_ver()` as glibc, and Python 3.14 answers
+`("musl", "1")` on Alpine, so on Home Assistant OS it names the glibc wheel
+(issue #1). Version 1.10.3 fixed that by editing this file, which broke the
+promise above; 1.11.1 restored the upstream bytes and moved the decision to
+`engine_lib._libc`, which reads the interpreter's ELF header the way PyPA's
+`packaging` does. `fetch._platform_tag` is no longer called.
+`tests/test_packaging.py` pins the SHA-256 of all four files.
+
 Keeping these files untouched is what makes the drift test a plain byte
 comparison. A patched copy would need a diff-aware test, and the patch would be
 re-applied by hand on every upgrade, which is how vendored code rots.

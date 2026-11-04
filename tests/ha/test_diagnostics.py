@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import sys
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -10,6 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import area_registry as ar
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.needle_assist import engine_lib
 from custom_components.needle_assist.const import BUNDLED_WEIGHTS, CONF_WEIGHTS, DOMAIN
 from custom_components.needle_assist.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -33,6 +35,11 @@ async def test_it_reports_the_model_that_loaded_not_the_one_configured(
 
     assert "bundled Hebrew adapter" in report["engine"]["weights"]
     assert "base model" not in report["engine"]["weights"]
+    # The build this machine gets, and on Linux why.
+    platform = report["engine"]["platform"]
+    assert platform["wheel"] == engine_lib._platform_tag()
+    if sys.platform == "linux":
+        assert platform["libc"].startswith(("glibc (", "musl ("))
 
 
 async def test_a_model_of_ones_own_is_named_as_such(

@@ -250,7 +250,7 @@ def test_the_engine_digests_are_for_the_engine_that_is_vendored():
     table = _assigned(engine_lib, "_PINNED")
     assert isinstance(table, ast.Dict)
     tags = {ast.literal_eval(key) for key in table.keys}
-    # Every tag `fetch._platform_tag` can return.
+    # Every tag `engine_lib._platform_tag` can return.
     assert tags == {
         f"{family}{arch}"
         for family in ("manylinux2014_", "musllinux_1_2_")
@@ -264,3 +264,33 @@ def test_the_engine_digests_are_for_the_engine_that_is_vendored():
 
     revision = ast.literal_eval(_assigned(engine_lib, "_REVISION"))
     assert len(revision) == 40 and int(revision, 16) >= 0
+
+
+# SHA-256 of the four files in the cactus-needle 2.0.5 wheel on PyPI.
+UPSTREAM_2_0_5 = {
+    "__init__.py":
+        "adb9e6e1471bd64208e059ddb0e03c853b9d71e4b1915c0f65c3dbc352304ffa",
+    "agent/__init__.py":
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "agent/tools.py":
+        "8af24fd124c3c9d2434f306e7584db5be53271d768c815ab7c13c8af0ecd29c0",
+    "agent/fetch.py":
+        "c80f1993490a44b293e7e238b50409ee874c3784fdb554651a748356dcff03e9",
+}
+
+
+def test_the_vendored_engine_is_upstream_byte_for_byte():
+    """VENDOR.md promises the copy is never edited, and 1.10.3 broke that by
+    patching `fetch._is_musl` in place. The libc decision lives in engine_lib
+    now; this keeps the promise checkable without installing the package.
+    """
+    import hashlib
+    vendored = COMPONENT / "needle_engine"
+    shipped = {
+        path.relative_to(vendored).as_posix()
+        for path in vendored.rglob("*.py")
+    }
+    assert shipped == set(UPSTREAM_2_0_5)
+    for name, digest in UPSTREAM_2_0_5.items():
+        data = (vendored / name).read_bytes().replace(b"\r\n", b"\n")
+        assert hashlib.sha256(data).hexdigest() == digest, name

@@ -28,7 +28,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
-from . import direction, slot_match, tool_router
+from . import direction, engine_lib, slot_match, tool_router
 from .clause_split import MAX_CLAUSES
 from .const import (
     BUNDLED_WEIGHTS,
@@ -100,6 +100,10 @@ async def async_get_config_entry_diagnostics(
     return {
         "engine": {
             "version": fetch.ENGINE_VERSION,
+            # The build fetched for this machine and the evidence for it. A
+            # glibc build on Home Assistant OS cannot load at all (issue #1).
+            "platform": await hass.async_add_executor_job(
+                engine_lib.describe_platform),
             "weights": _weights_label(runner),
             "tools_declared_per_turn": tool_router.MAX_TOOLS,
             "tools_in_catalogue": len(getattr(runner, "_tools", []) or []),

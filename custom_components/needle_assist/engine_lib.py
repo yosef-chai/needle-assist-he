@@ -5,7 +5,7 @@ The Python half of Needle is vendored in ``needle_engine/`` (see its
 compiled inference engine, published per platform as a wheel alongside the
 model on Hugging Face. This module is the only thing standing between the two.
 
-Four decisions are worth stating, because none of them is the obvious one.
+Five decisions are worth stating, because none of them is the obvious one.
 
 **What is loaded is what was released, byte for byte.**
 The library is loaded into the Home Assistant process with ``ctypes``, so it
@@ -37,6 +37,17 @@ Depending on it to fetch one file over HTTPS would reintroduce, in miniature,
 exactly the packaging problem that vendoring solved. The resolve URL below is
 the same public endpoint ``hf_hub_download`` would call.
 
+**Which C library this Python runs on is decided here, not upstream.**
+Home Assistant OS and the official container images are Alpine, so musl; a
+Core install in a virtualenv is usually glibc. A wheel for the wrong one cannot
+load at all (``Error loading shared library ld-linux-x86-64.so.2``). Upstream's
+``fetch._is_musl`` took any answer from ``platform.libc_ver()`` to mean glibc,
+and Python 3.14 answers ``("musl", "1")`` on Alpine, so every Home Assistant OS
+from 2026.8 on was sent the glibc wheel (issue #1). :func:`_libc` asks the
+process itself first - the dynamic loader named in the interpreter's ELF
+header, which is how PyPA's ``packaging`` tells the two apart - and only then
+the weaker signals, each of which must say *glibc* or *musl* by name to count.
+
 Nothing here reaches the network if the library is already in place, which is
 the normal case after first setup. An installation that must stay offline from
 the start can have the file copied in by hand: put the right
@@ -47,15 +58,19 @@ decides.
 
 from __future__ import annotations
 
+import glob
 import hashlib
 import io
 import logging
 import os
+import platform
 import shutil
+import struct
+import sys
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Final, NamedTuple
+from typing import Final, Literal, NamedTuple
 
 import aiohttp
 from homeassistant.core import HomeAssistant
@@ -152,15 +167,128 @@ class _Wheel(NamedTuple):
     pin: _Pin
 
 
-def _wheel_for_this_machine() -> _Wheel:
-    """The wheel to fetch and the file inside it, for this architecture.
+class Libc(NamedTuple):
+    """Which C library this process runs on, and what said so."""
 
-    `_platform_tag` reads `platform.machine()` and sniffs /proc/self/maps for
-    musl, so it identifies Alpine-based Home Assistant OS correctly without us
-    having to guess. Reusing it rather than reimplementing it means the
-    architecture logic has exactly one definition.
+    name: Literal["glibc", "musl"]
+    evidence: str
+
+
+_PT_INTERP: Final = 3
+
+
+def _elf_interpreter(path: str) -> str | None:
+    """The dynamic loader an ELF executable asks for, or None.
+
+    Reads the ``PT_INTERP`` program header - the path the kernel hands the
+    executable to, ``/lib/ld-musl-x86_64.so.1`` on Alpine and
+    ``/lib64/ld-linux-x86-64.so.2`` on glibc. It is what actually loads Python,
+    so unlike a string search it cannot be fooled by what the binary mentions.
+    A static or non-ELF interpreter has none.
     """
-    tag: str = fetch._platform_tag()
+    try:
+        with open(path, "rb") as elf:
+            head = elf.read(64)
+            if len(head) < 52 or head[:4] != b"\x7fELF":
+                return None
+            is_64 = head[4] == 2
+            order = "<" if head[5] == 1 else ">"
+            if is_64:
+                (phoff,) = struct.unpack(order + "Q", head[32:40])
+                phentsize, phnum = struct.unpack(order + "HH", head[54:58])
+            else:
+                (phoff,) = struct.unpack(order + "I", head[28:32])
+                phentsize, phnum = struct.unpack(order + "HH", head[42:46])
+            for index in range(phnum):
+                elf.seek(phoff + index * phentsize)
+                header = elf.read(phentsize)
+                if len(header) < (56 if is_64 else 32):
+                    return None
+                if struct.unpack(order + "I", header[:4])[0] != _PT_INTERP:
+                    continue
+                if is_64:
+                    (offset,) = struct.unpack(order + "Q", header[8:16])
+                    (size,) = struct.unpack(order + "Q", header[32:40])
+                else:
+                    (offset,) = struct.unpack(order + "I", header[4:8])
+                    (size,) = struct.unpack(order + "I", header[16:20])
+                elf.seek(offset)
+                return elf.read(size).rstrip(b"\0").decode("ascii", "replace")
+    except (OSError, struct.error):
+        return None
+    return None
+
+
+def _libc() -> Libc:
+    """Decide between glibc and musl, strongest evidence first.
+
+    Blocking: reads the interpreter binary and ``/proc/self/maps``. A signal
+    that names neither library is skipped rather than read as an answer - that
+    is the whole of issue #1, where a ``("musl", "1")`` was taken for glibc.
+    """
+    executable = os.path.realpath(sys.executable) if sys.executable else ""
+    interpreter = _elf_interpreter(executable) if executable else None
+    if interpreter:
+        if "musl" in interpreter:
+            return Libc("musl", f"ELF interpreter {interpreter}")
+        if "ld-linux" in interpreter:
+            return Libc("glibc", f"ELF interpreter {interpreter}")
+
+    libc, version = platform.libc_ver()
+    said = f"platform.libc_ver() = {libc} {version}".rstrip()
+    if libc == "musl":
+        return Libc("musl", said)
+    if libc == "glibc":
+        return Libc("glibc", said)
+
+    try:
+        with open("/proc/self/maps", "rb") as maps:
+            mapped = maps.read()
+    except OSError:
+        mapped = b""
+    if b"ld-musl-" in mapped or b"libc.musl-" in mapped:
+        return Libc("musl", "ld-musl mapped in /proc/self/maps")
+    if b"ld-linux" in mapped or b"/libc.so.6" in mapped:
+        return Libc("glibc", "glibc mapped in /proc/self/maps")
+
+    if glob.glob("/lib/ld-musl-*.so.1"):
+        return Libc("musl", "a musl loader in /lib")
+    return Libc("glibc", "no musl found anywhere; assuming glibc")
+
+
+def _platform_tag() -> str:
+    """The wheel tag for this machine, as Hugging Face publishes them.
+
+    Same names as upstream's ``fetch._platform_tag``, which is not called:
+    its libc test is the bug :func:`_libc` replaces. Blocking on Linux.
+    """
+    machine = platform.machine().lower()
+    if sys.platform == "darwin":
+        return "macosx_11_0_" + ("arm64" if machine in ("arm64", "aarch64")
+                                 else "x86_64")
+    if sys.platform == "win32":
+        return "win_arm64" if machine in ("arm64", "aarch64") else "win_amd64"
+    arch = "aarch64" if machine in ("aarch64", "arm64") else "x86_64"
+    family = "musllinux_1_2_" if _libc().name == "musl" else "manylinux2014_"
+    return family + arch
+
+
+def describe_platform() -> dict[str, str]:
+    """Which engine build this machine gets, and why - for diagnostics.
+
+    Blocking, like :func:`_libc`. A wrong answer here is a library that will
+    not load, so the evidence is reported as well as the verdict.
+    """
+    report = {"wheel": _platform_tag()}
+    if sys.platform == "linux":
+        libc = _libc()
+        report["libc"] = f"{libc.name} ({libc.evidence})"
+    return report
+
+
+def _wheel_for_this_machine() -> _Wheel:
+    """The wheel to fetch and the file inside it, for this architecture."""
+    tag = _platform_tag()
     if (pin := _PINNED.get(tag)) is None:
         raise RuntimeError(
             f"no verified Needle engine {ENGINE_VERSION} for this platform "
