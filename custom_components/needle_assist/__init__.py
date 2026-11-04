@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import logging
 import os
+from typing import Any
 
+from awesomeversion import AwesomeVersion
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
+from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
@@ -31,6 +34,12 @@ PLATFORMS: list[Platform] = [Platform.CONVERSATION]
 # Home Assistant drops it when the entry unloads without anyone remembering to.
 type NeedleConfigEntry = ConfigEntry[NeedleRunner]
 
+# Since 2026.11 a repair issue can belong to a config entry: it is listed under
+# the entry and deleted with it. Older cores reject the argument, so it is only
+# passed where it exists; `async_remove_entry` still deletes the issue itself
+# for them.
+ISSUE_BELONGS_TO_ENTRY = AwesomeVersion(HA_VERSION) >= AwesomeVersion("2026.11.0b0")
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: NeedleConfigEntry) -> bool:
     """Load the engine once and hand it to the conversation platform."""
@@ -42,6 +51,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: NeedleConfigEntry) -> bo
     # instead, naming the file and the step that can change it. An empty path
     # never lands here - it means the bundled model, which the runner resolves.
     if weights and not await hass.async_add_executor_job(os.path.isfile, weights):
+        owner: dict[str, Any] = (
+            {"config_entry_id": entry.entry_id} if ISSUE_BELONGS_TO_ENTRY else {})
         ir.async_create_issue(
             hass,
             DOMAIN,
@@ -51,6 +62,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: NeedleConfigEntry) -> bo
             translation_key=ISSUE_WEIGHTS_MISSING,
             translation_placeholders={"path": weights},
             data={"path": weights},
+            **owner,
         )
         raise ConfigEntryNotReady(f"configured weights file is missing: {weights}")
 
@@ -129,15 +141,15 @@ async def async_remove_entry(hass: HomeAssistant, entry: NeedleConfigEntry) -> N
 
     Being wrong here costs nothing: the engine is a public download that comes
     back on the next install, and the model ships inside the component's own
-    folder, which HACS removes. Nothing the household put there is touched -
-    a ``.cact`` of your own lives wherever you put it, and this only ever
-    removes the one directory it created.
+    folder, which the Marketplace removes. Nothing the household put there is
+    touched - a ``.cact`` of your own lives wherever you put it, and this only
+    ever removes the one directory it created.
 
     Ordering is worth knowing. Home Assistant can only call this while the
     integration is still on disk, so deleting the entry first is what makes
-    the cleanup run. Uninstalling from HACS first removes the code, and then
-    there is nothing left to ask - the entry is dropped as an orphan and the
-    engine directory stays. The README says so, in both languages.
+    the cleanup run. Uninstalling from the Marketplace first removes the code,
+    and then there is nothing left to ask - the entry is dropped as an orphan
+    and the engine directory stays. The README says so, in both languages.
     """
     ir.async_delete_issue(hass, DOMAIN, ISSUE_WEIGHTS_MISSING)
     engine_lib.unbind_library()

@@ -1,3 +1,4 @@
+<!-- ha-marketplace:exclude-start -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="custom_components/needle_assist/brand/dark_icon.png">
@@ -5,10 +6,11 @@
   </picture>
 </p>
 
-# Needle Assist - עוזר קולי בעברית ל‑Home Assistant
-
 [![validate](https://github.com/yosef-chai/needle-assist-he/actions/workflows/validate.yml/badge.svg)](https://github.com/yosef-chai/needle-assist-he/actions/workflows/validate.yml)
-[![hacs](https://img.shields.io/badge/HACS-custom-41BDF5.svg)](https://hacs.xyz)
+
+<!-- ha-marketplace:exclude-end -->
+
+# Needle Assist - עוזר קולי בעברית ל‑Home Assistant
 
 **שליטה בבית החכם בעברית - בלי ענן, בלי מנוי, בלי ששום דבר יוצא מהבית, עובד עם 4GB RAM בלבד.**
 
@@ -35,11 +37,15 @@
 
 ## התקנה
 
-### דרך HACS (מומלץ)
-[![הוסף ל־HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=yosef-chai&repository=needle-assist-he&category=integration)
+### דרך ה‑Marketplace (מומלץ)
 
-לחץ על **הוספה** ולאחר מכן על **הורדה**.
-לאחר מכן הפעל מחדש את Home Assistant.
+[![פתח ב‑Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=yosef-chai&repository=needle-assist-he&category=integration)
+
+או: **הגדרות ← Marketplace**, חפש Needle Assist, לחץ על **הורדה**, והפעל מחדש את Home Assistant.
+
+בגרסאות שלפני Home Assistant 2026.11 אין עדיין Marketplace, ומתקינים דרך HACS:
+
+[![פתח ב‑HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=yosef-chai&repository=needle-assist-he&category=integration)
 
 ### ידנית
 
@@ -111,9 +117,9 @@
 
 `הגדרות ← מכשירים ושירותים ← Needle Assist ← ⋮ ← מחק`. המחיקה מסירה גם את ספריית המנוע שירדה ואת כל מה שהאינטגרציה יצרה.
 
-אם התקנת דרך HACS, אפשר אחר כך להסיר משם גם את המאגר.
+אחר כך אפשר להסיר את המאגר מה‑Marketplace (או מ‑HACS, בגרסאות ישנות).
 
-**שים לב לסדר:** קודם מוחקים את השילוב, ורק אז מסירים מ‑HACS.
+**שים לב לסדר:** קודם מוחקים את השילוב, ורק אז מסירים מה‑Marketplace.
 
 ## תודות ורישוי
 

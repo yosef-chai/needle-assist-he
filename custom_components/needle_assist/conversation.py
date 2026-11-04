@@ -216,6 +216,16 @@ class NeedleConversationEntity(conversation.ConversationEntity):
         self.async_on_remove(async_listen_entity_updates(
             self.hass, ASSISTANT, self._executor.slots.invalidate))
 
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Nothing to do: no listener above is keyed by this entity's id.
+
+        Since 2026.11 an entity that defines this is renamed in place. Without
+        it, an entity with its own `async_added_to_hass` is removed and added
+        again, tearing down and re-subscribing the four listeners above for a
+        change none of them depends on. Older cores never call it.
+        """
+
     @property
     def supported_languages(self) -> list[str] | Literal["*"]:
         """Hebrew is what the model was tuned for.

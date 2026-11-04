@@ -5,11 +5,12 @@
 # cannot be awarded one. What it can do is meet the rules, which is what this
 # file records - every rule of every tier, with the evidence or the reason.
 #
-# Verified on Home Assistant 2026.8.2 / Python 3.14:
+# Verified on Home Assistant 2026.10.4 / Python 3.14, and 2025.8.0 for the
+# tests; mypy and hassfest also against 2026.11.0:
 #
 #   ruff check custom_components/needle_assist          - clean
 #   mypy custom_components/needle_assist                - clean, --strict
-#   pytest tests --cov                                  - 240 passed, 95%
+#   pytest tests --cov                                  - 545 passed, 93%
 #   pytest tests/ha/test_config_flow.py --cov=...config_flow  - 100%
 #
 # One thing the scale has no rule for, recorded because it is asked about:
@@ -30,11 +31,11 @@ rules:
       and the house's state is read from the registries at that moment.
   brands:
     status: done
-    comment: The eight brand images ship in `brand/`, which core's `brands`
-      integration serves for custom integrations at
-      /api/brands/integration/needle_assist/. A core integration would instead
-      have them in the home-assistant/brands repository, which is a pull
-      request against that repository rather than anything in this one.
+    comment: The eight brand images ship in `brand/` - square transparent PNGs,
+      256 and 512 pixels, light and dark - which core's `brands` integration
+      serves at /api/brands/integration/needle_assist/ since 2026.3. The
+      Marketplace shows the same files before installation, synced from the
+      latest release to brands.home-assistant.io/marketplace/needle_assist/.
   common-modules:
     status: done
     comment: The Hebrew logic lives in named modules used by both the agent and
@@ -126,7 +127,7 @@ rules:
       service, and holds no credential.
   test-coverage:
     status: done
-    comment: 95% over the integration, 237 tests. The vendored engine is
+    comment: 93% over the integration, 545 tests. The vendored engine is
       excluded, as an upstream dependency with its own tests.
 
   # ------------------------------------------------------------------ Gold
@@ -212,7 +213,8 @@ rules:
       than informational - `repairs.py` puts the entry back on the bundled
       model in one click, which is the answer in nearly every case because the
       path was typed once, before the release layout bundled a model. It clears
-      itself when setup succeeds.
+      itself when setup succeeds, and since 2026.11 it belongs to the config
+      entry, so Home Assistant lists it there and deletes it with the entry.
   stale-devices:
     status: exempt
     comment: The single service device belongs to the entry and goes with it.
@@ -237,8 +239,8 @@ rules:
       Everything afterwards is local.
   strict-typing:
     status: done
-    comment: '`mypy --strict` is clean over the sixteen modules, against Home
-      Assistant 2026.8.2 on Python 3.14; the settings are in pyproject.toml and
-      `py.typed` is shipped. The vendored engine is excluded the way an untyped
+    comment: '`mypy --strict` is clean over the nineteen modules, against Home
+      Assistant 2026.10.4 and 2026.11.0 on Python 3.14; the settings are in
+      pyproject.toml and `py.typed` is shipped. The vendored engine is excluded the way an untyped
       third-party wheel would be, and every call that crosses into it names its
       own return type on the calling line, so no `Any` escapes the boundary.'

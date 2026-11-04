@@ -1,8 +1,12 @@
 {
   "domain": "needle_assist",
   "name": "Needle Assist (Hebrew)",
+  "categories": [
+    "ai_voice.ai_models",
+    "ai_voice.voice_assistants"
+  ],
   "codeowners": [
-    "@Yosef-Chai"
+    "@yosef-chai"
   ],
   "config_flow": true,
   "dependencies": [
@@ -14,5 +18,5 @@
   "issue_tracker": "https://github.com/yosef-chai/needle-assist-he/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "1.10.3"
+  "version": "1.11.0"
 }

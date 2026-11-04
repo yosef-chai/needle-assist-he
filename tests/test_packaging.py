@@ -1,7 +1,8 @@
 """What ships, checked as data rather than by eye.
 
 None of this needs Home Assistant. It exists because every one of these files
-is read by something other than Python - HACS reads the manifest, the frontend
+is read by something other than Python - the Marketplace reads the manifest and
+hacs.json, the frontend
 reads the translations, Home Assistant serves the brand images - so a mistake
 in one is invisible until an installation fails. `quality_scale.yaml` shipped
 for a while without parsing at all, which is what prompted the file.
@@ -45,20 +46,34 @@ def test_the_manifest_says_what_hacs_and_hassfest_require():
     # requirement here would be a pip install on a machine that may have no
     # compiler. Empty is deliberate; see needle_engine/VENDOR.md.
     assert manifest["requirements"] == []
-    # No "categories" yet. Home Assistant's post of 2026-10-20 calls the key
-    # optional for custom integrations, but hassfest@master still rejects it
-    # ("not a valid option at 'categories'"), and the HACS PR runs hassfest.
-    # Add ai_voice.ai_models and ai_voice.voice_assistants once it accepts them.
-    assert "categories" not in manifest
+    # The Marketplace browses by category. hassfest accepts the key for custom
+    # integrations since 2026.11.0, and the HACS action fails on an unknown
+    # value, so these are the exact keys core uses: Ollama is ai_models,
+    # Wyoming is voice_assistants, and this is a local model that is a voice
+    # assistant.
+    assert manifest["categories"] == ["ai_voice.ai_models",
+                                      "ai_voice.voice_assistants"]
+    # hassfest wants domain, then name, then the rest in alphabetical order.
+    keys = list(manifest)
+    assert keys[:2] == ["domain", "name"]
+    assert keys[2:] == sorted(keys[2:])
+    # GitHub's canonical login is lowercase; a mixed-case one only resolves
+    # through a redirect.
+    assert manifest["codeowners"] == ["@yosef-chai"]
     # The minimum Home Assistant version goes in hacs.json and nowhere else.
     # hassfest rejects a "homeassistant" key in a custom integration's manifest
     # - it is not in CUSTOM_INTEGRATION_MANIFEST_SCHEMA - and the loader never
-    # reads one, so the copy there was both invalid and inert. HACS reads this
-    # one, and it has to keep up with what the code actually needs:
-    # OptionsFlowWithReload arrived in 2025.8.
+    # reads one, so the copy there was both invalid and inert. The Marketplace
+    # reads this one, as HACS did, and it has to keep up with what the code
+    # actually needs: OptionsFlowWithReload arrived in 2025.8.
     assert "homeassistant" not in manifest
     hacs = json.loads((REPO / "hacs.json").read_text(encoding="utf-8"))
     assert hacs["homeassistant"] == "2025.8.0"
+    # Only keys the Marketplace documents. `render_readme` was HACS 1's switch
+    # between info.md and the README; the README is always what is shown now.
+    assert set(hacs) <= {"name", "homeassistant", "content_in_root",
+                         "filename", "zip_release", "persistent_directory",
+                         "hide_default_branch", "hacs", "country"}
 
 
 def test_every_translation_carries_every_string():
@@ -163,7 +178,38 @@ def test_the_brand_images_are_all_eight_and_are_all_png():
     brand = COMPONENT / "brand"
     assert {p.name for p in brand.glob("*.png")} == names
     for path in brand.glob("*.png"):
-        assert path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", path.name
+        data = path.read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n", path.name
+        # The brands specification, read from the IHDR chunk so this runs with
+        # nothing installed: square, 256 or 512 for @2x, and RGBA so the
+        # background is the theme's rather than a white box.
+        width = int.from_bytes(data[16:20], "big")
+        height = int.from_bytes(data[20:24], "big")
+        side = 512 if "@2x" in path.name else 256
+        assert (width, height) == (side, side), path.name
+        assert data[25] == 6, f"{path.name}: not RGBA"
+        # Compressed for the web: the haze of near-transparent pixels the JPEG
+        # source left behind once made these half again as large.
+        assert len(data) < (16_000 if side == 256 else 40_000), path.name
+
+
+def test_the_readme_installs_through_the_marketplace():
+    """The Marketplace replaced HACS in 2026.11, and its My link is the one
+    that opens this repository there. The HACS link stays for older cores,
+    where the Marketplace does not exist yet. The header logo and badges are
+    for GitHub only: the Marketplace shows the brand icon itself, and a
+    relative image path has no file to point at inside Home Assistant.
+    """
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    query = "?owner=yosef-chai&repository=needle-assist-he&category=integration"
+    assert f"redirect/marketplace_repository/{query}" in readme
+    assert "badges/marketplace_repository.svg" in readme
+    start, end = ("<!-- ha-marketplace:exclude-start -->",
+                  "<!-- ha-marketplace:exclude-end -->")
+    assert readme.startswith(start)
+    header = readme[:readme.index(end)]
+    assert "brand/icon.png" in header and "badge.svg" in header
+    assert "brand/" not in readme[readme.index(end):]
 
 
 def test_the_quality_scale_record_parses_and_says_something_about_every_rule():

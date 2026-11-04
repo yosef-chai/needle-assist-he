@@ -68,6 +68,13 @@ async def test_a_weights_file_that_has_gone_missing_raises_a_repair(
     assert issue.translation_placeholders == {
         "path": str(tmp_path / "deleted.cact")
     }
+    # From 2026.11 the issue is the entry's, listed under it and deleted with
+    # it. Older cores have no such field, and the argument is not passed.
+    from custom_components.needle_assist import ISSUE_BELONGS_TO_ENTRY
+    if ISSUE_BELONGS_TO_ENTRY:
+        assert getattr(issue, "config_entry_id", None) == gone.entry_id
+    else:
+        assert not hasattr(issue, "config_entry_id")
 
 
 async def test_the_repair_closes_itself_once_the_model_is_found(

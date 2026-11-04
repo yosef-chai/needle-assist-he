@@ -1,14 +1,14 @@
 # What the checks need. Home Assistant itself is not listed: the harness pins
-# exactly one core version per release, and 0.13.373 pins 2026.10.2, the newest
-# release. Left to resolve freely, pip walks the harness back to 0.3.2 and a
-# 2021 core.
-pytest-homeassistant-custom-component==0.13.373
+# exactly one core version per release, and 0.13.375 pins 2026.10.4, the newest
+# harness published; none pins 2026.11 yet. Left to resolve freely, pip walks
+# the harness back to 0.3.2 and a 2021 core.
+pytest-homeassistant-custom-component==0.13.375
 pytest-cov==7.1.0
 mypy==2.3.1
 
 # `conversation` is a dependency in the manifest, and every test under
 # tests/ha boots it. It does not start without these, at the versions its
-# manifest asks for in 2026.10.2.
+# manifest asks for in 2026.10.4.
 gazetteer-matcher==1.1.0
 hassil==3.12.1
 home-assistant-intents==2026.10.6
