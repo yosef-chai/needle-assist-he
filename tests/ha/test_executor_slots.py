@@ -265,15 +265,15 @@ async def test_all_on_all_off_and_a_mixture_read_differently(
     mixed = await _run(executor, "get_state", {"area": "living_room"},
                        "מה המצב של האור בסלון")
     assert mixed.ok
-    assert "פעילים" in mixed.speech
+    assert mixed.speech == "דלוקים: מנורה א"
 
     hass.states.async_set("light.lamp_two", "on", {"friendly_name": "מנורה ב"})
     both_on = await _run(executor, "get_state", {"area": "living_room"},
                          "מה המצב של האור בסלון")
-    assert both_on.speech.startswith("כן")
+    assert both_on.speech == "הכל דלוק"
 
     hass.states.async_set("light.lamp_one", "off", {"friendly_name": "מנורה א"})
     hass.states.async_set("light.lamp_two", "off", {"friendly_name": "מנורה ב"})
     both_off = await _run(executor, "get_state", {"area": "living_room"},
                           "מה המצב של האור בסלון")
-    assert both_off.speech.startswith("לא")
+    assert both_off.speech == "הכל כבוי"

@@ -46,6 +46,7 @@ the model cannot do in Hebrew.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from typing import Any, Final
@@ -150,7 +151,10 @@ FAMILY_NOUNS: Final[dict[str, list[str]]] = {
               # a light noun. The other two do not, so "אני רוצה לבן קר בחדר
               # רחצה" scored a room and nothing else and was refused: 11 of
               # the 156 `extras` rows in the held-out set. Zero off-topic hits.
-              "לבן חם", "לבן קר"],
+              "לבן חם", "לבן קר",
+              # A chandelier is a light. "האם הנברשת בסלון דלוקה" is from the
+              # household's log, answered with the weather.
+              "נברשת", "נברשות"],
     # "קר מדי" / "חם מדי" name the sensation instead of the device ("בסלון קר
     # מדי, תעלה"). Without them the verb decides, and תעלה/תוריד raise and lower
     # a blind, so these routed to cover - 41 of the test misses. Two-word forms
@@ -162,7 +166,12 @@ FAMILY_NOUNS: Final[dict[str, list[str]]] = {
                 # so the clipped form is how Assist itself expects to be asked;
                 # "מה טמפ" is in the official suite. תרמוסטט was missing
                 # outright. Both fire on zero off-topic rows.
-                "טמפ", "תרמוסטט"],
+                "טמפ", "תרמוסטט",
+                # How the household's speech-to-text writes מזגן and מעלות, ז
+                # heard as ס and ע as ה: "תפעילת המסגן בסלון" was refused and
+                # "כמה מהלות בסלון" answered with the weather. Neither is a
+                # Hebrew word, so neither can be read in anything else.
+                "מסגן", "מסגנים", "מהלות"],
     "fan": ["מאוורר", "מאווררים", "פן", "ונטה", "וונטה", "מפוח", "וונטילטור"],
     # A valve opens and closes with exactly the verbs a blind does, so it is
     # reached through this family rather than through one of its own; the
@@ -772,7 +781,27 @@ def _variants(word: str) -> set[str]:
     for clitic in _CLITICS:
         if word.startswith(clitic) and len(word) > len(clitic) + 1:
             out.add(word[len(clitic):])
+    # A verb with its object marker glued on: "תסגוראת" in the corpus's noise,
+    # and "תפעילת" - the alef lost as well - in the household's log, where
+    # "תפעילת המסגן בסלון" set a temperature nobody named instead of switching
+    # the air conditioner on. Only onto a verb some family already owns.
+    # Measured over all 40,631 corpus sentences on the gate and on every
+    # clause's shortlist: two orders the gate had refused now pass
+    # ("תעדכןאת כולם"), one shortlist gains gold's tool, 50 reorder with
+    # gold's tool still on them, and none loses it.
+    for tail in ("את", "ת"):
+        if word.endswith(tail) and word[:-len(tail)] in _all_verbs():
+            out.add(word[:-len(tail)])
     return out
+
+
+@functools.cache
+def _all_verbs() -> frozenset[str]:
+    """Every verb any family claims, folded. Built on first use."""
+    return frozenset(
+        _fold(verb).strip(_PUNCT)
+        for verbs in (*FAMILY_VERBS.values(), *TOOL_HINTS.values())
+        for verb in verbs if " " not in verb)
 
 
 def _tokens(query: str) -> set[str]:
@@ -1211,6 +1240,11 @@ def names_a_clock(query: str) -> bool:
     for phrase in sorted(matched, key=len, reverse=True):
         rest = rest.replace(_fold(phrase), " ")
     for word in rest.split():
+        # "מה השעה?" leaves a bare "?", which is not a city. The corpus has no
+        # question mark anywhere and the household's speech-to-text ends every
+        # question with one, so this refused "מה השעה?" four times in its log.
+        if not (word := word.strip(_PUNCT)):
+            continue
         variants = _variants(word)
         if variants & _CANCEL_NOISE_FOLDED or variants & _CLOCK_WORDS:
             continue
@@ -1314,8 +1348,16 @@ def score_families(query: str, *,
     """
     toks = _tokens(query)
     despaced = _fold(query).replace(" ", "")
-    if hear_homophones:
-        despaced = despaced.translate(_SPEECH_FOLD)
+    # The homophone reading looks inside one word at a time, never across a
+    # space. Across one, "לא רוצה" folds to "...לארוצה..." and holds ערוץ, and
+    # "אני לא רוצה נגיד" reached the model from the household's log and
+    # switched off an air conditioner. Glue *and* a homophone in the same noun
+    # is two corruptions at once; one is what the noise model injects.
+    # Measured at the gate over all 40,631 corpus sentences: 16 more off-topic
+    # rows refused (the "כמה מטר יש בקילומטר" leak the cross-word reading had
+    # accepted), and not one sentence that wants a call changes its answer.
+    heard = ([word.strip(_PUNCT).translate(_SPEECH_FOLD)
+              for word in _fold(query).split()] if hear_homophones else [])
     scored = []
     for fam in FAMILY_TOOLS:
         # Nouns weigh triple: they identify the device, which is what decides
@@ -1330,8 +1372,8 @@ def score_families(query: str, *,
             nouns = int(any(
                 len(key) >= _GLUE_FLOOR and " " not in key
                 and (key in despaced
-                     or (hear_homophones
-                         and key.translate(_SPEECH_FOLD) in despaced))
+                     or any(key.translate(_SPEECH_FOLD) in word
+                            for word in heard))
                 for key in (_fold(k).strip(_PUNCT)
                             for k in FAMILY_NOUNS.get(fam, []))))
         score = (_NOUN_WEIGHT * nouns
@@ -1476,6 +1518,8 @@ _QUESTION: Final = tuple(re.compile(_fold(p)) for p in (
 _STATE_ADJECTIVES: Final[frozenset[str]] = frozenset(
     _fold(word) for word in (
         "דולק", "דולקת", "דולקות", "דולקים",
+        # Without the vav, as speech-to-text writes them.
+        "דלוק", "דלוקה", "דלוקות", "דלוקים",
         "כבוי", "כבויה", "כבויות", "כבויים", "כבוים",
         "מופעלות", "מופעלים", "מכובות", "מכובים",
         "פועלות", "פועלים",

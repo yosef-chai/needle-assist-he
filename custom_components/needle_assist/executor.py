@@ -56,6 +56,7 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
+from homeassistant.components.intent import async_device_supports_timers
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import (
     area_registry as ar,
@@ -71,7 +72,7 @@ from homeassistant.helpers import (
 )
 from homeassistant.util import dt as dt_util
 
-from . import repair, slot_match, tool_router
+from . import answer, repair, reply, slot_match, tool_router
 from .const import (
     ACTION_ARG,
     ALL_WHEN_UNNAMED,
@@ -96,6 +97,29 @@ from .const import (
 from .hebrew_text import normalise
 
 _LOGGER = logging.getLogger(__name__)
+
+#: Needle's countdown behaviours, as Home Assistant's voice-timer intents.
+_TIMER_INTENTS: dict[str, str] = {
+    "timer_start": intent.INTENT_START_TIMER,
+    "timer_cancel": intent.INTENT_CANCEL_TIMER,
+    "timer_pause": intent.INTENT_PAUSE_TIMER,
+    "timer_resume": intent.INTENT_UNPAUSE_TIMER,
+    "timer_add": intent.INTENT_INCREASE_TIMER,
+    "timer_less": intent.INTENT_DECREASE_TIMER,
+    "timer_status": intent.INTENT_TIMER_STATUS,
+}
+
+#: The climate behaviours a plug can stand in for, and the switch service.
+_PLUGGED_CLIMATE: dict[str, str] = {
+    "climate_turn_on": "turn_on", "climate_turn_off": "turn_off"}
+
+#: Units as they are said rather than written: TTS reads "°C" as letters.
+_UNITS: dict[str, str] = {"°C": "מעלות", "°F": "מעלות פרנהייט", "%": "אחוז"}
+
+
+def _spoken_unit(unit: Any) -> str:
+    """A sensor's unit the way the answer says it."""
+    return _UNITS.get(unit, unit) if isinstance(unit, str) else ""
 
 
 @dataclass
@@ -512,6 +536,12 @@ class CallExecutor:
             return CallOutcome(name, False, f"unknown tool {name}"
                                + (f" action {action!r}" if action else ""))
 
+        # A countdown on the satellite itself, as Home Assistant's own agent
+        # runs one - unless the sentence named a timer helper of the house's.
+        if tool in _TIMER_INTENTS and (timed := await self._voice_timer(
+                tool, args, device_id, context, utterance)) is not None:
+            return timed
+
         if tool in QUERY_TOOLS:
             return await self._answer_query(tool, args, device_id, utterance,
                                             index, total, conversation_id)
@@ -615,8 +645,23 @@ class CallExecutor:
                                       target, fallback, utterance)
                         domain, service = its_domain, its_service
 
+                # An air conditioner on a smart plug is a switch, and the
+                # household's kids' room has exactly that: "מזגן חדר ילדים"
+                # on a localtuya socket. "תדליק את המזגן בחדר ילדים" is in its
+                # log twice and found no climate entity. Only a switch whose
+                # own name says it is the air conditioner, in the room asked
+                # for: never any switch that happens to be there.
+                if not entity_ids and tool in _PLUGGED_CLIMATE:
+                    entity_ids = [
+                        eid for eid in self._match_entities(
+                            "switch", area_ids, all_areas)
+                        if self._names_climate(eid)]
+                    if entity_ids:
+                        domain, service = "switch", _PLUGGED_CLIMATE[tool]
+
         if not entity_ids:
-            return CallOutcome(tool, False, "no matching entities")
+            return self._nothing_found(tool, target, *(
+                fallback for fallback, _, _ in FALLBACK_DOMAINS.get(tool, ())))
 
         data = self._service_data(tool, args, entity_ids, utterance)
         return await self._call(domain, service,
@@ -689,13 +734,23 @@ class CallExecutor:
         same test the service applies.
         """
         registry = er.async_get(self.hass)
+        # The speaker chosen in this integration's own options counts as
+        # exposed: picking it there is the household saying it may be used.
+        # The household's chosen Sonos was not exposed to Assist, so every
+        # request went to the other players instead. And a player that is
+        # unavailable is no player - `play_media` on one fails the whole call,
+        # and the household has three of them.
+        chosen = self.options.get(CONF_MUSIC_PLAYER)
         players = [
             entry.entity_id
             for entry in registry.entities.values()
             if entry.domain == "media_player"
             and entry.platform == MUSIC_INTEGRATION
             and not entry.disabled_by
-            and slot_match.exposed(self.hass, entry.entity_id)
+            and (entry.entity_id == chosen
+                 or slot_match.exposed(self.hass, entry.entity_id))
+            and (state := self.hass.states.get(entry.entity_id)) is not None
+            and state.state != "unavailable"
         ]
         if not players or all_areas or not area_ids:
             return players
@@ -840,6 +895,19 @@ class CallExecutor:
             if not states:
                 return CallOutcome(tool, False, "no weather entity")
             st = states[0]
+            # "מה הלחות בחוץ" asks for one number, not the sky. The outdoor
+            # sensor if the house exposes one, the weather entity's own
+            # reading otherwise.
+            if utterance and answer.asks_reading(utterance) == "humidity":
+                outdoor = [r for r in self._readings("humidity", None)
+                           if r[0] == "חוץ"]
+                humidity = (outdoor[0][1] if outdoor
+                            else st.attributes.get("humidity"))
+                if isinstance(humidity, (int, float)):
+                    return CallOutcome(
+                        tool, True, speech=answer.outdoor_humidity(humidity),
+                        entities=1, answered_from=(
+                            outdoor[0][2] if outdoor else st.entity_id,))
             # Which day was asked for. The slot existed and nothing read it,
             # so "ירד גשם מחר" was answered with today's sky - a wrong answer
             # rather than a missing one, and the sentence had said so plainly.
@@ -868,6 +936,15 @@ class CallExecutor:
         # fallback for the sentences the nouns do not reach.
         domain = (tool_router.query_domain(utterance) if utterance else None) \
             or args.get("domain") or "light"
+
+        # A number, not a state: "מה הטמפרטורה בסלון" asks for 26 degrees, and
+        # answering it from the air conditioner's on/off state said "לא, מזגן
+        # סלון" in the household's log.
+        if (utterance and domain in ("climate", "sensor")
+                and (kind := answer.asks_reading(utterance))):
+            return self._answer_reading(tool, kind, device_id, utterance,
+                                        index, total, conversation_id)
+
         entity_ids = (self.slots.entities(utterance, domain)
                       if utterance and domain in slot_match.NAMEABLE_DOMAINS
                       else [])
@@ -877,11 +954,16 @@ class CallExecutor:
             if unresolvable:
                 return CallOutcome(tool, False, "no matching entities")
             entity_ids = self._match_entities(domain, area_ids, all_areas)
+            if not entity_ids and domain == "climate":
+                # The air conditioner on a plug, as in `execute`.
+                entity_ids = [eid for eid in self._match_entities(
+                    "switch", area_ids, all_areas) if self._names_climate(eid)]
         if not entity_ids:
-            return CallOutcome(tool, False, "no matching entities")
+            return self._nothing_found(tool, domain)
 
-        on_words = {"on", "open", "unlocked", "playing", "cleaning", "active", "home"}
         on, off, values = [], [], []
+        # (name, raw state, the state in Hebrew), for `answer`.
+        spoken: list[tuple[str, str, str]] = []
         for eid in entity_ids:
             # A separate name from the weather `st` above: that one is always a
             # state, this one is whatever the registry still has, which for an
@@ -891,9 +973,13 @@ class CallExecutor:
                 continue
             name = state.attributes.get("friendly_name", eid)
             if domain in ("sensor",):
-                unit = state.attributes.get("unit_of_measurement", "")
-                values.append(f"{name}: {state.state} {unit}".strip())
-            elif state.state in on_words:
+                unit = _spoken_unit(state.attributes.get("unit_of_measurement"))
+                values.append(f"{name} כרגע {state.state} {unit}".strip())
+                continue
+            spoken.append((name, state.state, answer.state_word(
+                eid.split(".")[0], state.state,
+                state.attributes.get("device_class"))))
+            if answer.is_active(state.state):
                 on.append(name)
             else:
                 off.append(name)
@@ -916,16 +1002,183 @@ class CallExecutor:
                 speech=self._say_which(utterance, named, len(entity_ids)),
                 answered_from=tuple(entity_ids))
 
+        # A yes-or-no question names the state it is asking about, and the
+        # answer is about *that* state. "האם האור כבוי" asked of a light that
+        # is off is "כן"; reading every question as "is it on" said "לא".
+        asked = (slot_match.setting_from(utterance, "state")
+                 if utterance else None)
         if values:
             speech = ", ".join(values[:4])
-        elif on and not off:
-            speech = "כן, " + ", ".join(on[:4])
-        elif off and not on:
-            speech = "לא, " + ", ".join(off[:4])
+        elif not spoken:
+            return CallOutcome(tool, False, "no matching entities")
+        elif asked:
+            speech = answer.answer_yes_no(
+                asked, spoken, every="כל" in normalise(utterance).split())
         else:
-            speech = f"{len(on)} פעילים, {len(off)} כבויים"
+            speech = answer.describe(spoken, domain)
         return CallOutcome(tool, True, speech=speech, entities=len(entity_ids),
                            answered_from=tuple(entity_ids))
+
+    def _names_climate(self, entity_id: str) -> bool:
+        """Does this entity's name, or one of its aliases, say air conditioner."""
+        state = self.hass.states.get(entity_id)
+        entry = er.async_get(self.hass).async_get(entity_id)
+        names = [state.attributes.get("friendly_name", "") if state else "",
+                 *((entry.aliases or ()) if entry else ())]
+        return any(isinstance(name, str) and name
+                   and tool_router.query_domain(name) == "climate"
+                   for name in names)
+
+    def _nothing_found(self, tool: str, *domains: str) -> CallOutcome:
+        """No match - and whether the house exposes any of these at all.
+
+        The household's vacuum was taken out of Assist, and "מה מצב השואב"
+        was answered "באיזה חדר", which no room can satisfy.
+        """
+        if any(self._exposed_in(domain) for domain in domains) or (
+                tool in _PLUGGED_CLIMATE and any(
+                    self._names_climate(eid)
+                    for eid in self._exposed_in("switch"))):
+            return CallOutcome(tool, False, reply.NO_TARGET)
+        return CallOutcome(tool, False, reply.NOTHING_EXPOSED)
+
+    # -- voice timers -------------------------------------------------------
+    async def _voice_timer(self, tool: str, args: dict[str, Any],
+                           device_id: str | None, context: Context,
+                           utterance: str) -> CallOutcome | None:
+        """Run a countdown through Home Assistant's own timer intents.
+
+        `timer_control` used to reach `timer.*` helper entities and nothing
+        else, so in a house whose only timers are automation helpers - the
+        household this was written for has three, none exposed - "תפעיל טיימר
+        לחמש דקות" could not work at all. A Voice PE or an ESPHome satellite
+        keeps its own countdowns (`HassStartTimer` and its siblings), rings
+        when one ends and shows it on its LEDs, and that is what Home
+        Assistant's own Hebrew agent uses. ``None`` means "not this way": the
+        device keeps no timers, or the sentence named a helper that exists.
+        """
+        if not device_id or not async_device_supports_timers(self.hass,
+                                                             device_id):
+            return None
+        name = args.get("name")
+        if (name or utterance) and self._match_named("timer", utterance, name):
+            return None
+        duration = {unit: value for unit, value in (
+            slot_match.duration_from(utterance) if utterance else {}).items()
+            if value} or {unit: int(args[unit]) for unit in
+                          ("hours", "minutes", "seconds") if args.get(unit)}
+        # The model's `name` is not passed on: it is an invented English slug
+        # far more often than a name anybody said, and a voice timer labelled
+        # with one is announced with it. Unnamed, "בטל את הטיימר" cancels the
+        # satellite's countdowns, which is what Home Assistant's own agent
+        # does with the same sentence when only one is running.
+        intent_type = _TIMER_INTENTS[tool]
+        if tool == "timer_cancel":
+            intent_type = intent.INTENT_CANCEL_ALL_TIMERS
+        slots: dict[str, Any] = {}
+        if tool in ("timer_start", "timer_add", "timer_less"):
+            if not duration:
+                return CallOutcome(tool, False, "no duration in the sentence")
+            slots.update({unit: {"value": value}
+                          for unit, value in duration.items()})
+        try:
+            response = await intent.async_handle(
+                self.hass, "needle_assist", intent_type, slots,
+                context=context, language="he", assistant=ASSISTANT,
+                device_id=device_id)
+        except intent.IntentHandleError as err:
+            # No timer to act on is an answer, not a failure.
+            _LOGGER.debug("%s: %s", intent_type, err)
+            return CallOutcome(tool, True, speech="אין טיימר פעיל")
+        except intent.IntentError as err:
+            _LOGGER.error("%s failed: %s", intent_type, err)
+            return CallOutcome(tool, False, str(err))
+        if tool == "timer_status":
+            timers = (response.speech_slots or {}).get("timers") or []
+            return CallOutcome(tool, True, speech=answer.timers_left(timers))
+        if (intent_type == intent.INTENT_CANCEL_ALL_TIMERS
+                and not (response.speech_slots or {}).get("canceled")):
+            return CallOutcome(tool, True, speech="אין טיימר פעיל")
+        return CallOutcome(tool, True, speech=answer.timer_done(tool, duration))
+
+    # -- readings -----------------------------------------------------------
+    def _area_name(self, entity_id: str) -> str | None:
+        """The name of the area an entity stands in, its own or its device's."""
+        entry = er.async_get(self.hass).async_get(entity_id)
+        if entry is None:
+            return None
+        area_id = entry.area_id or self._device_area_id(entry.device_id)
+        area = ar.async_get(self.hass).async_get_area(area_id) if area_id else None
+        return area.name if area else None
+
+    def _readings(self, kind: str, area_name: str | None
+                  ) -> list[tuple[str | None, float, str]]:
+        """``(area, value, entity_id)`` for every reading of ``kind`` here.
+
+        A dedicated sensor first and the air conditioner's own thermometer
+        second, per area: the sensor measures the room, the unit measures the
+        air at its intake. Sensors that measure a machine are left out - see
+        `answer.measures_a_room`.
+        """
+        sensor_class = "temperature" if kind == "temperature" else "humidity"
+        attribute = ("current_temperature" if kind == "temperature"
+                     else "current_humidity")
+        by_area: dict[str | None, tuple[float, str]] = {}
+        for eid in self._constrained("sensor", area_name, [sensor_class]):
+            state = self.hass.states.get(eid)
+            name = state.attributes.get("friendly_name", eid) if state else ""
+            if state is None or not answer.measures_a_room(name):
+                continue
+            try:
+                value = float(state.state)
+            except ValueError:
+                continue
+            where = self._area_name(eid)
+            if where is None and "חוץ" in normalise(name):
+                where = "חוץ"
+            by_area.setdefault(where, (value, eid))
+        for eid in self._constrained("climate", area_name, None):
+            state = self.hass.states.get(eid)
+            current = state.attributes.get(attribute) if state else None
+            if isinstance(current, (int, float)):
+                by_area.setdefault(self._area_name(eid), (float(current), eid))
+        return [(where, value, eid) for where, (value, eid) in by_area.items()]
+
+    def _answer_reading(self, tool: str, kind: str, device_id: str | None,
+                        utterance: str, index: int, total: int,
+                        conversation_id: str | None) -> CallOutcome:
+        """"מה הטמפרטורה בסלון" -> "בסלון 26 מעלות".
+
+        With no room named, the room the satellite is in - and when that room
+        has no thermometer, every room that has one. "מה הטמפרטורה" from the
+        hall used to be answered "באיזה חדר", and the hall has none.
+        """
+        area_ids, all_areas, unresolvable = self._target_area(
+            device_id, utterance, index, total, conversation_id)
+        if unresolvable:
+            return CallOutcome(tool, False, "no matching entities")
+        registry = ar.async_get(self.hass)
+        found: list[tuple[str | None, float, str]] = []
+        if area_ids and not all_areas:
+            for area_id in area_ids:
+                area = registry.async_get_area(area_id)
+                found.extend(self._readings(kind, area.name if area else None))
+        if not found and (all_areas or not slot_match.names_a_room(utterance)):
+            found = self._readings(kind, None)
+        if not found:
+            return self._nothing_found(tool, "sensor", "climate")
+        # Rooms first, then outdoors, then whatever has no area.
+        found.sort(key=lambda r: (r[0] is None, r[0] == "חוץ"))
+        if len(found) == 1:
+            where, value, _ = found[0]
+            speech = answer.reading(kind, value, where)
+        else:
+            speech = ", ".join(answer.reading(kind, value, where)
+                               for where, value, _ in found[:3]
+                               if where is not None) or answer.reading(
+                kind, found[0][1], None)
+        return CallOutcome(tool, True, speech=speech, entities=len(found),
+                           answered_from=tuple(eid for *_, eid in found))
 
     def _answer_timer(self, tool: str, args: dict[str, Any],
                       utterance: str) -> CallOutcome:

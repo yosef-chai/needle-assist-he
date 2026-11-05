@@ -54,6 +54,7 @@ from .const import (
     UTTERANCE_LOG,
 )
 from .executor import CallExecutor, CallOutcome
+from .hebrew_text import clean_transcript
 from .needle_engine.agent import fetch
 
 if TYPE_CHECKING:
@@ -238,7 +239,8 @@ class NeedleConversationEntity(conversation.ConversationEntity):
 
     # -- the "באיזה חדר" round trip -----------------------------------------
     def _joined_with_pending(
-        self, user_input: conversation.ConversationInput
+        self, user_input: conversation.ConversationInput,
+        conversation_id: str | None = None,
     ) -> tuple[str, bool]:
         """The utterance, joined onto the command a follow-up answers.
 
@@ -257,7 +259,7 @@ class NeedleConversationEntity(conversation.ConversationEntity):
         one cannot attach itself to an unrelated sentence a minute later.
         """
         text = user_input.text
-        key = user_input.conversation_id or ""
+        key = conversation_id or user_input.conversation_id or ""
         pending = self._pending.pop(key, None)
         if pending is None:
             return text, False
@@ -313,8 +315,26 @@ class NeedleConversationEntity(conversation.ConversationEntity):
         # a bare room name is not a command and nothing downstream would treat
         # it as one - the refusal gate scores a room at two against a threshold
         # of three, so "בסלון" on its own is discarded before inference.
-        text, joined = self._joined_with_pending(user_input)
+        # The chat log's id, never the input's: the input carries none for a
+        # new conversation, and keyed on that every new conversation shared
+        # one "באיזה חדר" memory - a question typed into the app was joined
+        # onto a different one asked a minute earlier. Home Assistant's own
+        # agent answers with this id too, so a satellite's follow-up turn
+        # comes back carrying it.
+        text, joined = self._joined_with_pending(user_input,
+                                                 chat_log.conversation_id)
+        # The sentence as the corpus writes it. See `clean_transcript`.
+        text = clean_transcript(text)
         options = self.entry.options
+
+        # "תודה", "בוקר טוב", "מה אתה יכול לעשות" - said to the assistant,
+        # asking for nothing. Answered rather than met with "לא הבנתי".
+        if (said := reply.social(text)) is not None:
+            self._log_utterance(text, [], [], said, started, [], "social")
+            response.async_set_speech(said)
+            return conversation.ConversationResult(
+                response=response, conversation_id=chat_log.conversation_id
+            )
         # Coerced here rather than in the options schema: a slider hands back a
         # float, max_new_tokens reaches a ctypes call, and a selector wrapped in
         # vol.All does not reliably survive the frontend's schema serialisation.
@@ -339,7 +359,7 @@ class NeedleConversationEntity(conversation.ConversationEntity):
                                 "cancel")
             response.async_set_speech(SPEECH_CANCELLED)
             return conversation.ConversationResult(
-                response=response, conversation_id=user_input.conversation_id
+                response=response, conversation_id=chat_log.conversation_id
             )
 
         # Refuse before inference, not after, and unconditionally. The model's
@@ -361,7 +381,7 @@ class NeedleConversationEntity(conversation.ConversationEntity):
                                 "off_topic")
             response.async_set_speech(SPEECH_NOTHING)
             return conversation.ConversationResult(
-                response=response, conversation_id=user_input.conversation_id
+                response=response, conversation_id=chat_log.conversation_id
             )
 
         # "אל תדליק את האור" must not turn the light on. The engine has its own
@@ -374,7 +394,7 @@ class NeedleConversationEntity(conversation.ConversationEntity):
                                 "negated")
             response.async_set_speech(SPEECH_NOTHING)
             return conversation.ConversationResult(
-                response=response, conversation_id=user_input.conversation_id
+                response=response, conversation_id=chat_log.conversation_id
             )
 
         # One order per clause. "turn off the light in the kitchen and close
@@ -445,6 +465,12 @@ class NeedleConversationEntity(conversation.ConversationEntity):
                     outcomes.append(CallOutcome(ENGINE, False, ENGINE))
                     continue
 
+            # An empty answer to a sentence that named what to play. See
+            # `repair.rescue_refusal`.
+            if not calls and (rescued := repair.rescue_refusal(clause)):
+                _LOGGER.debug("the model refused %r; it names music", clause)
+                calls = [rescued]
+
             # Off by default: the confidence head is not updated by fine-tuning
             # and reads 0.0 on correct non-English calls. See
             # const.DEFAULT_CONFIDENCE.
@@ -464,7 +490,7 @@ class NeedleConversationEntity(conversation.ConversationEntity):
                     await self._executor.execute(call, user_input.device_id,
                                                  user_input.context, clause,
                                                  index, len(calls),
-                                                 user_input.conversation_id)
+                                                 chat_log.conversation_id)
                 )
 
         # An empty call list is Needle's refusal for anything no tool serves.
@@ -476,7 +502,7 @@ class NeedleConversationEntity(conversation.ConversationEntity):
                                 started, engine)
             response.async_set_speech(SPEECH_NOTHING)
             return conversation.ConversationResult(
-                response=response, conversation_id=user_input.conversation_id
+                response=response, conversation_id=chat_log.conversation_id
             )
 
         answer = reply.compose(outcomes, engine_error)
@@ -489,16 +515,16 @@ class NeedleConversationEntity(conversation.ConversationEntity):
             # module would otherwise throw away: a room alone scores two
             # against a threshold of three. The next turn is joined onto this
             # one and run as the single sentence it should have been.
-            self._remember_pending(user_input.conversation_id, text)
+            self._remember_pending(chat_log.conversation_id, text)
             self._log_utterance(text, clauses, outcomes, SPEECH_WHICH_ROOM,
                                 started, engine)
             response.async_set_speech(SPEECH_WHICH_ROOM)
             return conversation.ConversationResult(
                 response=response,
-                conversation_id=user_input.conversation_id,
+                conversation_id=chat_log.conversation_id,
                 continue_conversation=True,
             )
-        if answer.error == reply.NO_TARGETS:
+        if answer.error in (reply.NO_TARGETS, reply.NOTHING_HERE):
             response.async_set_error(
                 intent.IntentResponseErrorCode.NO_VALID_TARGETS, answer.speech)
         elif answer.error:
@@ -538,5 +564,5 @@ class NeedleConversationEntity(conversation.ConversationEntity):
         self._log_utterance(text, clauses, outcomes, answer.speech,
                             started, engine)
         return conversation.ConversationResult(
-            response=response, conversation_id=user_input.conversation_id
+            response=response, conversation_id=chat_log.conversation_id
         )

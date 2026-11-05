@@ -290,8 +290,14 @@ _MUSIC_VERB: Final = re.compile(
     # The clitics that carry those frames. ל is the infinitive - לנגן, לשים,
     # להשמיע - and ש opens the subordinate clause the frame needs.
     r"(?:ש|ל|ו|כש|וש)?"
+    # The last line is what the household's speech-to-text writes for the
+    # verbs above, read off its own utterance log: "מנגן את השיר" and
+    # "תמנגן את האלבום" for תנגן, "תפיל מוזיקה" for תפעיל with its ayin lost.
+    # Three music requests were answered with pause or resume because none of
+    # them opened a request here.
     r"(?P<verb>נגן|נגני|תנגן|תנגני|השמע|השמיעי|תשמיע|תשמיעי|"
     r"שים|שימי|תשים|תשימי|הפעיל|הפעל|הפעילי|תפעיל|תפעילי|"
+    r"מנגן|מנגנת|תמנגן|תמנגני|תפיל|תפילי|"
     r"האזין|האזן|האזני|תאזין|תאזיני|ערבב|ערבבי|תערבב|תערבבי)"
     r"(?:\s+ל(?:י|נו))?\s+")
 
@@ -347,6 +353,28 @@ _MEDIA_KIND_RE: Final = tuple(
     (kind, re.compile(r"^(?:[אע]ת\s+)?" + pattern + r"\b\s*"))
     for kind, pattern in _MEDIA_KINDS
 )
+
+#: What speech-to-text puts around a sentence and nothing else does.
+_SENTENCE_MARKS: Final = " .,!?;:"
+
+#: The present tense of נגן is both a mis-heard order ("מנגן את השיר") and a
+#: question about what is on ("מה מנגן עכשיו"). Only the question has an
+#: interrogative right in front of it.
+_PLAYS_NOW: Final = frozenset(("מנגנ", "מנגנת"))  # folded, as the verb comes back
+_ASKS_WHAT: Final = re.compile(r"(?:^|\s)(?:מה|איזה|איזו|מי)\s*$")
+
+
+def _asks_what_plays(folded: str, hit: re.Match[str]) -> bool:
+    """Is this present-tense verb asking what is playing, not ordering it?"""
+    return (hit.group("verb") in _PLAYS_NOW
+            and _ASKS_WHAT.search(folded[:hit.start("verb")]) is not None)
+
+
+#: A request with no verb: the kind word first, with only a filler or two in
+#: front of it, and an artist after it.
+_VERBLESS_REQUEST: Final = re.compile(
+    r"^(?:(?:אוקיי|אוקי|יאללה|נו|תשמע|תשמעי|בבקשה),?\s+){0,2}"
+    r"(?P<kind>ה(?:שיר|אלבום|פלייליסט)\s)(?=.*(?:^|\s)של\s)")
 
 # "play me some music by X" - the noun carries no type of its own, it just
 # stands where one would be, and what follows ``של`` is an artist.
@@ -406,6 +434,9 @@ _NOT_A_NAME: Final = frozenset((
     # "הבא" behind once the kind word is consumed, and searching a library for
     # "the next" finds nothing.
     "הבא", "הקודם", "הבאה", "הקודמת", "אחרון", "אחרונה",
+    # "השיר החדש של חיים ישראל" asks for the singer's newest, which no search
+    # can express; the singer is the part of it that can be played.
+    "החדש", "החדשה", "האחרון", "האחרונה",
 ))
 
 
@@ -595,6 +626,10 @@ SETTING_WORDS: Final[dict[str, dict[str, str]]] = {
     # `lists/he/covers.yaml`, same provenance and same guarding test.
     "state": {
         "דולק": "on", "דולקים": "on", "דולקות": "on",
+        # Without the vav, as speech-to-text spells them - "האם האור במקלחת
+        # דלוק?" is the household's - and the feminine singulars.
+        "דלוק": "on", "דלוקה": "on", "דלוקים": "on", "דלוקות": "on",
+        "דולקת": "on", "כבויה": "off",
         "פועלים": "on", "פועלות": "on",
         "מופעלים": "on", "מופעלות": "on",
         "כבוי": "off", "כבוים": "off", "כבויים": "off",
@@ -1412,15 +1447,26 @@ def extract_music(utterance: str) -> MusicRequest | None:
     reason: the result is a search string, and folding final letters would ask
     the library for ``עומר אדמ``.
     """
-    text = " ".join(utterance.split())
+    # Speech-to-text ends the sentence with a full stop, and it would otherwise
+    # end up inside the search: "יעקב שוואקי." is nobody.
+    text = " ".join(utterance.split()).strip(_SENTENCE_MARKS)
     # The last verb, not the first: "תוכל לשים לי" has the frame's verb in
     # front of the real one, and what follows the real one is the title.
-    openers = list(_MUSIC_VERB_NOISY.finditer(text.translate(_FINAL_FOLD)))
-    if not openers:
+    folded = text.translate(_FINAL_FOLD)
+    openers = [hit for hit in _MUSIC_VERB_NOISY.finditer(folded)
+               if not _asks_what_plays(folded, hit)]
+    if openers:
+        rest = _POLITE_TAIL.sub("", text[openers[-1].end():]).strip()
+        if (openers[-1].group("verb") in _LISTEN_VERBS_FOLDED
+                and rest.startswith("ל")):
+            rest = rest[1:]
+    elif (verbless := _VERBLESS_REQUEST.match(text)):
+        # "השיר החדש של חיים ישראל במקלחת" - a request with no verb at all,
+        # which is how the household's log says one. Only with של in it: the
+        # kind word alone opens "השיר הזה מעצבן" as readily as a request.
+        rest = _POLITE_TAIL.sub("", text[verbless.start("kind"):]).strip()
+    else:
         return None
-    rest = _POLITE_TAIL.sub("", text[openers[-1].end():]).strip()
-    if openers[-1].group("verb") in _LISTEN_VERBS_FOLDED and rest.startswith("ל"):
-        rest = rest[1:]
 
     media_type: str | None = None
     for kind, pattern in _MEDIA_KIND_RE:
@@ -1453,7 +1499,9 @@ def extract_music(utterance: str) -> MusicRequest | None:
     if not rest or _is_vague(rest, media_type):
         # "play something by X" - the artist is the only name in the sentence.
         if artist:
-            return MusicRequest(artist, media_type or "artist")
+            # Only a singer survived, so the singer is what can be played:
+            # "השיר החדש של X" is not a track called X.
+            return MusicRequest(artist, "artist")
         return None
 
     return MusicRequest(rest, media_type, artist=artist)

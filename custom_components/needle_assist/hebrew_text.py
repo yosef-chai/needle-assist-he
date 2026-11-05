@@ -105,6 +105,21 @@ def normalise(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
+#: What speech-to-text puts at the edges of a sentence and nothing else does.
+_EDGE_MARKS: Final = re.compile(r"^[\s.,!?;:…]+|[\s.,!?;:…]+$")
+
+
+def clean_transcript(text: str) -> str:
+    """The sentence as the corpus writes it: no edge punctuation, one space.
+
+    The household's Whisper model starts its transcripts with a space and
+    ends nearly every one with "." or "?"; the corpus the model was trained on
+    has no question mark at all and a full stop on under one row in a hundred.
+    Punctuation *inside* the sentence stays, because `clause_split` reads it.
+    """
+    return " ".join(_EDGE_MARKS.sub("", text).split())
+
+
 def _strip_article(word: str) -> str:
     """Drop a definite ה so ``הסלון`` and ``סלון`` index identically.
 

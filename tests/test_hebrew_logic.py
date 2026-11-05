@@ -4247,3 +4247,172 @@ def test_the_setting_word_the_lost_space_glued_still_sets_it():
     assert SLOT.setting_from("תעביר את הקירור למאוורר", "hvac_mode") == "fan_only"
     assert SLOT.setting_from("תעביר את המזגן לחימום", "hvac_mode") == "heat"
     assert SLOT.setting_from("תדליק את האור בסלון", "hvac_mode") is None
+
+
+# --- the household's own log (2026-11-05) -----------------------------------
+# Every sentence below is from `utterances.jsonl` on the household's own Home
+# Assistant, as its speech-to-text wrote it: leading space, final punctuation
+# and the misspellings included.
+
+ANSWER = load("answer")
+
+
+@pytest.mark.parametrize("raw, clean", [
+    (" מה השעה?", "מה השעה"),
+    (" תדליק את המנועה בסלון.  אולי שומעים", "תדליק את המנועה בסלון. אולי שומעים"),
+    ("תנגן", "תנגן"),
+    ("...", ""),
+])
+def test_the_transcript_loses_only_its_edges(raw, clean):
+    assert HEB.clean_transcript(raw) == clean
+
+
+@pytest.mark.parametrize("text", ["מה השעה?", "מה השעה.", "אוקיי, מה השעה?",
+                                  "מה התאריך היום?"])
+def test_a_clock_question_with_a_question_mark_is_still_one(text):
+    """Refused four times in the log: the bare "?" read as a city."""
+    assert ROUTER.names_a_clock(text)
+    assert not ROUTER.looks_off_topic(text)
+    assert ROUTER.select_tool_names(text, ROUTER.MAX_TOOLS) == ["get_datetime"]
+
+
+def test_a_world_clock_with_a_question_mark_is_still_refused():
+    assert ROUTER.looks_off_topic("מה השעה בניו יורק?")
+
+
+@pytest.mark.parametrize("text, said", [
+    ("תודה", "בשמחה"), ("תודה רבה", "בשמחה"), ("בוקר טוב", "בוקר טוב"),
+    ("מה אתה יכול לעשות", REPLY.CAPABILITIES),
+])
+def test_a_thank_you_or_a_greeting_is_answered(text, said):
+    assert REPLY.social(text) == said
+
+
+@pytest.mark.parametrize("text", ["תדליק את האור תודה", "תודה שהדלקת",
+                                  "בוקר טוב תדליק את האור"])
+def test_an_order_that_says_thank_you_is_still_an_order(text):
+    assert REPLY.social(text) is None
+
+
+@pytest.mark.parametrize("text, media_id, kind, artist", [
+    ("תמנגן את האלבום היו זמנים אחד של יעקב שוואקי.", "היו זמנים אחד",
+     "album", "יעקב שוואקי"),
+    ("מנגן את השיר בשובו בנים לגבולם.", "בשובו בנים לגבולם", "track", None),
+    ("תפיל מוזיקה של אתניקה", "אתניקה", "artist", None),
+    ("השיר החדש של חיים ישראל במקלחת.", "חיים ישראל", "artist", None),
+])
+def test_a_music_request_as_speech_to_text_writes_it(text, media_id, kind, artist):
+    assert SLOT.extract_music(text) == SLOT.MusicRequest(media_id, kind, artist)
+
+
+@pytest.mark.parametrize("text", ["מה מנגן עכשיו", "מה מנגן בסלון?",
+                                  "השיר הזה מעצבן"])
+def test_asking_what_plays_is_not_a_request(text):
+    assert SLOT.extract_music(text) is None
+
+
+def test_a_refused_music_request_is_played():
+    """"תפיל מוזיקה של אתניקה" came back from the model as no call at all."""
+    assert REPAIR.rescue_refusal("תפיל מוזיקה של אתניקה") == {
+        "name": "music_play", "arguments": {"media_type": "artist"}}
+    assert REPAIR.rescue_refusal("שים את השיר אצל הילדים") is None
+    assert REPAIR.rescue_refusal("תפעיל סצנת בוקר") is None
+
+
+def test_a_homophone_is_not_heard_across_a_space():
+    """"לא רוצה" glued and folded holds ערוץ; it switched off an AC."""
+    assert ROUTER.looks_off_topic("אני לא רוצה נגיד. בואנה, יא מניאק.")
+    # One corrupted noun inside one word is still heard.
+    assert ROUTER.score_families("להדליק את המעוורר", hear_homophones=True)
+
+
+@pytest.mark.parametrize("text", ["תפעילת המסגן בסלון", "תפעיל את המסגן בסלון"])
+def test_the_air_conditioner_as_speech_to_text_spells_it(text):
+    assert not ROUTER.looks_off_topic(text)
+    assert REPAIR.settle("climate_control", {"action": "temp"}, text)[0] == \
+        "climate_turn_on"
+
+
+def test_a_verb_with_its_object_marker_glued_on():
+    assert "תסגור" in ROUTER._variants("תסגוראת")
+    assert "תפעיל" in ROUTER._variants("תפעילת")
+    # Nothing else that ends in ת loses it.
+    assert ROUTER._variants("דלת") == {"דלת"}
+
+
+@pytest.mark.parametrize("text", [" חבא את האור בסלון.", "תחבט כל האורות בבית"])
+def test_kabe_as_speech_to_text_hears_it_is_an_off(text):
+    assert REPAIR.settle("light_control", {"action": "flip"}, text)[0] == \
+        "light_turn_off"
+
+
+@pytest.mark.parametrize("text, domain", [
+    ("כמה מהלות בסלון?", "climate"),
+    ("האם הנברשת בסלון דלוקה?", "light"),
+    ("מה הטמפרטורה בסלון", "climate"),
+])
+def test_a_question_about_the_house_is_not_about_the_sky(text, domain):
+    assert REPAIR.settle("get_weather", {}, text) == ("get_state",
+                                                      {"domain": domain})
+
+
+@pytest.mark.parametrize("text", ["מה הטמפרטורה בחוץ", "מה מזג האוויר היום?",
+                                  "מה הטמפרטורה וחוץ", "מה מזג אביר?"])
+def test_the_weather_stays_the_weather(text):
+    assert REPAIR.settle("get_weather", {}, text)[0] == "get_weather"
+
+
+# --- how a state question is answered ---------------------------------------
+
+def test_one_device_is_described_the_way_home_assistant_does():
+    assert ANSWER.describe([("שואב רובוטי", "docked", "בתחנת עגינה")]) == \
+        "שואב רובוטי כרגע בתחנת עגינה"
+    assert ANSWER.state_word("vacuum", "docked") == "בתחנת עגינה"
+    assert ANSWER.state_word("light", "on") == "דלוק"
+    assert ANSWER.state_word("binary_sensor", "on", "door") == "פתוח"
+    assert ANSWER.state_word("climate", "unavailable") == "לא זמין"
+
+
+def test_a_yes_or_no_question_is_about_the_state_it_names():
+    """"האם האור כבוי" of a light that is off is yes."""
+    off = [("מנורת מקלחת", "off", "כבוי")]
+    assert ANSWER.answer_yes_no("off", off, every=False) == "כן"
+    assert ANSWER.answer_yes_no("on", off, every=False) == "לא, כבוי"
+    two = [("א", "on", "דלוק"), ("ב", "off", "כבוי")]
+    assert ANSWER.answer_yes_no("on", two, every=False) == "כן, א"
+    assert ANSWER.answer_yes_no("on", two, every=True) == "לא, ב לא"
+
+
+@pytest.mark.parametrize("text, kind", [
+    ("מה הטמפרטורה בסלון", "temperature"), ("כמה מהלות בסלון", "temperature"),
+    ("מה הלחות בחדר הורים", "humidity"), ("האם האור דלוק", None),
+])
+def test_a_reading_is_recognised(text, kind):
+    assert ANSWER.asks_reading(text) == kind
+
+
+def test_a_reading_is_said_as_home_assistant_says_it():
+    assert ANSWER.reading("temperature", 26.2, "סלון") == "בסלון 26.2 מעלות"
+    assert ANSWER.reading("temperature", 26.0, None) == "הטמפרטורה היא 26 מעלות"
+    assert ANSWER.reading("humidity", 58.7, "סלון") == "הלחות בסלון 58.7 אחוז"
+    assert not ANSWER.measures_a_room("חימום מים בגז טמפרטורה")
+    assert ANSWER.measures_a_room("חיישן טמפרטורה סלון טמפרטורה")
+
+
+def test_nothing_exposed_anywhere_is_its_own_answer():
+    class Failed:
+        def __init__(self, detail: str) -> None:
+            self.ok, self.speech, self.detail = False, None, detail
+
+    only = REPLY.compose([Failed(REPLY.NOTHING_EXPOSED)])
+    assert only.error == REPLY.NOTHING_HERE
+    assert only.speech == CONST.SPEECH_NO_TARGET
+    mixed = REPLY.compose([Failed(REPLY.NOTHING_EXPOSED), Failed(REPLY.NO_TARGET)])
+    assert mixed.error == REPLY.NO_TARGETS
+
+
+def test_an_unknown_state_is_neither_yes_nor_no():
+    """Right after a restart the household's MQTT lamps read `unknown`."""
+    assert ANSWER.answer_yes_no("on", [("מנורת מקלחת", "unknown", "לא ידוע")],
+                                every=False) == "המצב של מנורת מקלחת לא ידוע"
+    assert ANSWER.outdoor_humidity(92.0) == "הלחות בחוץ 92 אחוז"

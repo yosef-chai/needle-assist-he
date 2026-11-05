@@ -252,7 +252,8 @@ async def test_a_sensor_reading_is_spoken_with_its_unit(
 
     assert outcome.ok
     assert "23.5" in outcome.speech
-    assert "°C" in outcome.speech
+    # Said, not written: TTS reads "°C" as two letters.
+    assert "מעלות" in outcome.speech
 
 
 async def test_asking_about_tomorrow_reads_the_forecast_and_not_today(

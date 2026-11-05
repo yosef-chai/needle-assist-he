@@ -157,4 +157,6 @@ async def test_a_question_asks_which_or_whether_and_they_differ(
     assert "אור סלון" in said_which, said_which
     assert "אור מטבח" not in said_which, said_which
     assert said_whether != said_which
-    assert "כבוי" in said_whether or "פעיל" in said_whether, said_whether
+    # "Is the light on" with one of two lit is yes, naming the lit one -
+    # Home Assistant's own `any` answer.
+    assert said_whether == "כן, אור סלון", said_whether

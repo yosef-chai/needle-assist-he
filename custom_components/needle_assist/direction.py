@@ -250,10 +250,20 @@ _NOT_A_DIRECTION: Final = frozenset(
 #: בחדר הילדים" came back as `on`. Measured the same way: a close-form verb on
 #: a camera row means `camera_turn_off` **107 times and its opposite none**, an
 #: open-form verb means `camera_turn_on` **82 times and its opposite none**.
+_HEARD_OFF: Final = ("חבה", "תחבה", "חבא", "תחבא", "תחבט", "חבי", "תחבי")
+
 DIRECTION_ONLY: Final[dict[str, tuple[str, ...]]] = {
     "switch_turn_on": ("פתח", "תפתח", "פתחי", "תפתחי", "לפתוח"),
     "camera_turn_on": ("פתח", "תפתח", "פתחי", "תפתחי", "לפתוח"),
     "camera_turn_off": ("סגור", "תסגור", "סגרי", "תסגרי", "לסגור"),
+    # כבה as speech-to-text hears it, כ as ח and the final ה as א or ט: "חבא
+    # את האור בסלון" and "תחבט כל האורות" are from the household's log, and
+    # the first one shipped as a toggle. Not Hebrew for anything a device
+    # does, and the corpus's own noise agrees: its three such clauses (חבי,
+    # תחבי) are all an off.
+    **{tool: _HEARD_OFF for tool in (
+        "light_turn_off", "switch_turn_off", "fan_turn_off",
+        "climate_turn_off")},
 }
 
 #: The router's own per-tool verbs, minus the ones that do not mean a direction.
