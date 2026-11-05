@@ -10,7 +10,8 @@
   ],
   "config_flow": true,
   "dependencies": [
-    "conversation"
+    "conversation",
+    "intent"
   ],
   "documentation": "https://github.com/yosef-chai/needle-assist-he",
   "integration_type": "service",
