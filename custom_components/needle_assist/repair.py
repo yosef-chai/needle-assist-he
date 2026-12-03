@@ -353,6 +353,16 @@ def settle(name: str, arguments: dict[str, Any] | None,
             args.pop(unit, None)
         args.update(said_time)
 
+    # A countdown's name is what it is *for* - "שים טיימר של 10 דקות לפסטה".
+    # With no such phrase the model made one up: "צור טיימר לדקה" came back
+    # named `areterfter`, "תפעיל טיימר לדקה" `leaving_home`. Per corpus
+    # clause: 239 agree, 2 disagree, both a unit the noise misspelled (דקוט,
+    # דכות) - the accepted class. Only a start: "בטל את טיימר הפסטה" names
+    # its timer with no duration at all.
+    if (utterance and tool == "timer_start" and "name" in args
+            and not slot_match.names_a_purpose(utterance)):
+        args.pop("name")
+
     # And the mirror of every rule above: a slot the sentence owns and
     # does not name is a slot the model invented. 459 invented arguments
     # in one release run; see `slot_match.SENTENCE_OWNS` for the nine
@@ -452,6 +462,15 @@ def settle(name: str, arguments: dict[str, Any] | None,
         if settled != tool:
             _LOGGER.debug("nothing to play in %r; using %s", utterance, settled)
             tool = settled
+
+    # The kind the sentence names is the kind to search: "שירים של נפתלי
+    # קמפל" is an artist whatever the model wrote. 1,032 agree, 0 disagree;
+    # the executor already preferred it, so this aligns the call with what
+    # Home Assistant is sent.
+    if tool == "music_play" and utterance:
+        request = slot_match.extract_music(utterance)
+        if request is not None and request.media_type:
+            args["media_type"] = request.media_type
 
     # Slots the sentence names outright, which is where `_service_data` read
     # them until this file existed. They are not a translation of the model's

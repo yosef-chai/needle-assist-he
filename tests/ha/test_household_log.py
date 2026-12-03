@@ -247,3 +247,101 @@ async def test_the_plugged_air_conditioner_answers_a_state_question(
         {"name": "get_state", "arguments": {"domain": "climate"}},
         None, Context(), "מה המצב של המזגן בחדר ילדים")
     assert outcome.speech == "מזגן חדר ילדים כרגע מופעל"
+
+
+async def test_a_bare_device_name_asks_which_way(
+        hass: HomeAssistant, house: dict[str, str], agent: ConfigEntry) -> None:
+    """"מזגן חדר הורים" - three times in the log, and switched off each time.
+
+    Asked instead, and the answer runs on the same conversation.
+    """
+    from pytest_homeassistant_custom_component.common import async_mock_service
+
+    on = async_mock_service(hass, "climate", "turn_on")
+    off = async_mock_service(hass, "climate", "turn_off")
+    with patch.object(agent.runtime_data, "complete", return_value=_answer(
+            {"name": "climate_control", "arguments": {"action": "off"}})):
+        asked = await conversation.async_converse(
+            hass, "מזגן חדר הורים", None, Context(), language="he",
+            agent_id=AGENT)
+    assert asked.response.speech["plain"]["speech"] == "להדליק או לכבות?"
+    assert asked.continue_conversation
+    assert not on and not off
+
+    with patch.object(agent.runtime_data, "complete", return_value=_answer(
+            {"name": "climate_control", "arguments": {"action": "run"}})
+            ) as complete:
+        await conversation.async_converse(
+            hass, "להדליק", asked.conversation_id, Context(), language="he",
+            agent_id=AGENT)
+    assert complete.call_args.args[0] == "להדליק מזגן חדר הורים"
+    assert [c.data["entity_id"] for c in on] == [[house["parents_ac"]]]
+    assert not off
+
+
+@pytest.mark.parametrize("text, call", [
+    ("תכבה את המזגן בחדר הורים",
+     {"name": "climate_control", "arguments": {"action": "off"}}),
+    ("מזגן חדר הורים על 24",
+     {"name": "climate_control", "arguments": {"action": "temp",
+                                               "temperature": 24}}),
+])
+async def test_a_verb_or_a_value_is_not_asked_about(
+        hass: HomeAssistant, house: dict[str, str], agent: ConfigEntry,
+        text: str, call: dict[str, Any]) -> None:
+    from pytest_homeassistant_custom_component.common import async_mock_service
+
+    for service in ("turn_off", "set_temperature"):
+        async_mock_service(hass, "climate", service)
+    said = await _say(hass, agent, text, call)
+    assert "?" not in said
+
+
+@pytest.mark.parametrize("text, call, question", [
+    ("האור בסלון", {"name": "light_control", "arguments": {"action": "flip"}},
+     "להדליק או לכבות?"),
+    ("המוזיקה", {"name": "media_control", "arguments": {"action": "pause"}},
+     "לנגן או לעצור?"),
+])
+async def test_every_two_way_device_is_asked(
+        hass: HomeAssistant, house: dict[str, str], agent: ConfigEntry,
+        text: str, call: dict[str, Any], question: str) -> None:
+    assert await _say(hass, agent, text, call) == question
+
+
+async def test_a_new_sentence_drops_the_question(
+        hass: HomeAssistant, house: dict[str, str], agent: ConfigEntry) -> None:
+    """Asked which way and answered with something else: it stands alone."""
+    with patch.object(agent.runtime_data, "complete", return_value=_answer(
+            {"name": "climate_control", "arguments": {"action": "off"}})):
+        asked = await conversation.async_converse(
+            hass, "מזגן חדר הורים", None, Context(), language="he",
+            agent_id=AGENT)
+    with patch.object(agent.runtime_data, "complete", return_value=_answer(
+            {"name": "get_weather", "arguments": {}})) as complete:
+        await conversation.async_converse(
+            hass, "מה מזג האוויר", asked.conversation_id, Context(),
+            language="he", agent_id=AGENT)
+    assert complete.call_args.args[0] == "מה מזג האוויר"
+
+
+async def test_the_reply_is_written_into_the_chat_log(
+        hass: HomeAssistant, house: dict[str, str], agent: ConfigEntry) -> None:
+    """As Home Assistant's own agent does: the log is the history."""
+    from homeassistant.components.conversation.chat_log import (
+        AssistantContent,
+        async_get_chat_log,
+    )
+    from homeassistant.helpers import chat_session
+
+    with patch.object(agent.runtime_data, "complete", return_value=_answer(
+            {"name": "climate_control", "arguments": {"action": "off"}})):
+        asked = await conversation.async_converse(
+            hass, "מזגן חדר הורים", None, Context(), language="he",
+            agent_id=AGENT)
+    with (chat_session.async_get_chat_session(
+            hass, asked.conversation_id) as session,
+          async_get_chat_log(hass, session) as chat_log):
+        said = [c.content for c in chat_log.content
+                if isinstance(c, AssistantContent)]
+    assert said == ["להדליק או לכבות?"]

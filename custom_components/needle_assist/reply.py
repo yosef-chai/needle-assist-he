@@ -97,6 +97,29 @@ def social(text: str) -> str | None:
     return _SOCIAL_NORMALISED.get(" ".join(words))
 
 
+_ON_OFF: Final = "להדליק או לכבות?"
+_OPEN_CLOSE: Final = "לפתוח או לסגור?"
+
+#: What to ask when a device is named with no verb - "מזגן חדר הורים" - and
+#: the model could only guess which way. Only the devices that go two ways.
+WHICH_WAY: Final[dict[str, str]] = {
+    **{f"{domain}_{way}": _ON_OFF
+       for domain in ("light", "switch", "fan", "climate", "camera",
+                      "automation", "input_boolean")
+       for way in ("turn_on", "turn_off", "toggle")},
+    "cover_open": _OPEN_CLOSE, "cover_close": _OPEN_CLOSE,
+    "valve_open": _OPEN_CLOSE, "valve_close": _OPEN_CLOSE,
+    "lock_lock": "לנעול או לפתוח?", "lock_unlock": "לנעול או לפתוח?",
+    "media_play": "לנגן או לעצור?", "media_pause": "לנגן או לעצור?",
+}
+
+
+def which_way(tools: Sequence[str]) -> str | None:
+    """The one question every call of a verbless clause shares, or None."""
+    asked = {WHICH_WAY.get(tool) for tool in tools}
+    return asked.pop() if len(asked) == 1 and None not in asked else None
+
+
 def failures(count: int) -> str:
     """"one action failed", counted the way Hebrew counts."""
     return _FAILURES.get(count, f"{count} פעולות נכשלו")

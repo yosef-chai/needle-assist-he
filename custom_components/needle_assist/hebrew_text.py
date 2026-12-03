@@ -117,7 +117,43 @@ def clean_transcript(text: str) -> str:
     has no question mark at all and a full stop on under one row in a hundred.
     Punctuation *inside* the sentence stays, because `clause_split` reads it.
     """
-    return " ".join(_EDGE_MARKS.sub("", text).split())
+    return heard_as_said(" ".join(_EDGE_MARKS.sub("", text).split()))
+
+
+_W = r"(?:^|(?<=\s))"
+_E = r"(?=\s|$|[,.?!])"
+#: An on/off verb as said or as the household's Whisper writes it.
+_SWITCH_VERB: Final = re.compile(
+    _W + r"[ו]?(?:תדליק|תדליקי|הדלק|תכבה|תכבי|כבה|תכבד|תכווה|תחבה|תחבט|"
+    r"תפעיל|תפעילי|הפעל|תסגור|תפתח)" + _E)
+_DEVICE: Final = re.compile(
+    _W + r"(?:ה|את\s+ה)?(?:מזגן|אור|אורות|מנורה|תאורה|מאוורר|דוד|טלוויזיה)" + _E)
+_MUSIC_KIND: Final = (r"(?:\s+(?:לי|לנו))?\s+(?:את\s+)?ה?(?:שיר|שירים|מוזיקה|"
+                      r"אלבום|פלייליסט|רדיו)" + _E)
+
+
+def heard_as_said(text: str) -> str:
+    """Undo the household's speech-to-text where only one reading exists.
+
+    Each pair is read off the utterance log and fires on zero rows of the
+    corpus, so it can only meet the speech it was written for:
+
+    * פנגן / תפנגן / כנגן for תנגן - "פנגן שירים של..." was answered with
+      pause.
+    * מזגן *before a kind of music* for תנגן - "מזגן שירים של נפתלי קמפל"
+      switched an air conditioner off. An air conditioner has no songs.
+    * סגן for מזגן, *beside an on/off verb* - "תכבד גם הסגן בסלון" was
+      refused and the speaker walked over and switched the AC off by hand.
+    * תכבד for תכבה, *beside a device* - the same sentence. Alone it is
+      "respect", and stays.
+    """
+    text = re.sub(_W + r"(?:ת?פנגן|כנגן)" + _E, "תנגן", text)
+    text = re.sub(_W + r"מזגן(?=" + _MUSIC_KIND + ")", "תנגן", text)
+    if _SWITCH_VERB.search(text):
+        text = re.sub(_W + r"(ה?)סגן" + _E, r"\1מזגן", text)
+    if _DEVICE.search(text):
+        text = re.sub(_W + r"תכבד" + _E, "תכבה", text)
+    return text
 
 
 def _strip_article(word: str) -> str:

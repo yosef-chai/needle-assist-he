@@ -162,6 +162,11 @@ def _has_verb(tokens: list[str]) -> bool:
     return any(_is_action_verb(t) for t in tokens)
 
 
+def has_verb(text: str) -> bool:
+    """True when the clause carries an action verb at all."""
+    return _has_verb(text.split())
+
+
 def after_a_correction(text: str) -> str:
     """Whatever the speaker said after taking their order back.
 

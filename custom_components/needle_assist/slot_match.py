@@ -1153,6 +1153,17 @@ SENTENCE_OWNS: Final[frozenset[str]] = frozenset((
     "color_name", "fan_speed", "fan_mode", "source", "device_class"))
 
 
+_PURPOSE: Final = re.compile(
+    r"(?:דקה|דקות|דקתיים|שעה|שעות|שעתיים|שנייה|שניה|שניות|חצי|רבע)"
+    r"(?:\s+ו?(?:חצי|רבע))?\s+"
+    r"(?:ל(?!י(?:\s|$)|נו(?:\s|$))[א-ת]{2,}|בשביל|עבור)")
+
+
+def names_a_purpose(utterance: str) -> bool:
+    """True when a duration is followed by what it is for: "10 דקות לפסטה"."""
+    return bool(_PURPOSE.search(utterance))
+
+
 def unsupported(utterance: str, slot: str) -> bool:
     """True when ``slot`` is one the sentence owns and the sentence is silent.
 

@@ -250,12 +250,18 @@ _NOT_A_DIRECTION: Final = frozenset(
 #: בחדר הילדים" came back as `on`. Measured the same way: a close-form verb on
 #: a camera row means `camera_turn_off` **107 times and its opposite none**, an
 #: open-form verb means `camera_turn_on` **82 times and its opposite none**.
-_HEARD_OFF: Final = ("חבה", "תחבה", "חבא", "תחבא", "תחבט", "חבי", "תחבי")
+_HEARD_ON: Final = ("תפעיל", "תפעילי", "הפעל", "הפעילי")
+_HEARD_OFF: Final = ("חבה","תחבה", "חבא", "תחבא", "תחבט", "חבי", "תחבי")
 
 DIRECTION_ONLY: Final[dict[str, tuple[str, ...]]] = {
-    "switch_turn_on": ("פתח", "תפתח", "פתחי", "תפתחי", "לפתוח"),
+    "switch_turn_on": ("פתח", "תפתח", "פתחי", "תפתחי", "לפתוח", *_HEARD_ON),
     "camera_turn_on": ("פתח", "תפתח", "פתחי", "תפתחי", "לפתוח"),
     "camera_turn_off": ("סגור", "תסגור", "סגרי", "תסגרי", "לסגור"),
+    # The household says תפעיל to a light and the corpus never does, so the
+    # model reads it as a toggle: "תפעיל את התאורה במזגרון" shipped as `flip`.
+    # Zero corpus clauses on the light or the switch (its tuple above), so
+    # zero disagreements. Not the fan: there "תפעיל סיבוב" oscillates, 38 rows.
+    "light_turn_on": _HEARD_ON,
     # כבה as speech-to-text hears it, כ as ח and the final ה as א or ט: "חבא
     # את האור בסלון" and "תחבט כל האורות" are from the household's log, and
     # the first one shipped as a toggle. Not Hebrew for anything a device

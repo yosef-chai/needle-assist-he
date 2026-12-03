@@ -62,6 +62,10 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
+#: What a pending follow-up asked: which room, or which way.
+_ROOM: Final = "room"
+_WAY: Final = "way"
+
 # Nothing here polls or pushes state: a conversation entity answers when it is
 # spoken to. The engine serialises itself behind its own lock, so there is no
 # second limit worth imposing here.
@@ -98,9 +102,10 @@ class NeedleConversationEntity(conversation.ConversationEntity):
         self._runner = entry.runtime_data
         self._executor = CallExecutor(hass, entry)
         self._attr_unique_id = entry.entry_id
-        # conversation_id -> (when, the command we asked "באיזה חדר" about).
+        # conversation_id -> (when, the command we asked about, what we
+        # asked: ROOM for "באיזה חדר", WAY for "להדליק או לכבות?").
         # See `_joined_with_pending`.
-        self._pending: dict[str, tuple[float, str]] = {}
+        self._pending: dict[str, tuple[float, str, str]] = {}
         # A service device, not a hardware one - there is no box to find in the
         # house. It exists so the engine has somewhere to report its version,
         # and so the agent can be addressed as a device like any other.
@@ -237,6 +242,27 @@ class NeedleConversationEntity(conversation.ConversationEntity):
         """
         return ["he"]
 
+    @staticmethod
+    def _result(user_input: conversation.ConversationInput,
+                chat_log: conversation.ChatLog,
+                response: intent.IntentResponse,
+                continue_conversation: bool = False,
+                ) -> conversation.ConversationResult:
+        """The reply, written into the chat log as Home Assistant's own agent
+        writes it - the log is the conversation's history, and an agent that
+        answers without adding to it leaves its turns out of it."""
+        chat_log.async_add_assistant_content_without_tools(
+            conversation.AssistantContent(
+                agent_id=user_input.agent_id,
+                content=response.speech.get("plain", {}).get("speech", ""),
+            )
+        )
+        return conversation.ConversationResult(
+            response=response,
+            conversation_id=chat_log.conversation_id,
+            continue_conversation=continue_conversation,
+        )
+
     # -- the "באיזה חדר" round trip -----------------------------------------
     def _joined_with_pending(
         self, user_input: conversation.ConversationInput,
@@ -263,9 +289,18 @@ class NeedleConversationEntity(conversation.ConversationEntity):
         pending = self._pending.pop(key, None)
         if pending is None:
             return text, False
-        when, command = pending
+        when, command, asked = pending
         if monotonic() - when > ROOM_MEMORY_SECONDS:
             return text, False
+        if asked == _WAY:
+            # "לכבות" to "להדליק או לכבות?" - the verb goes in front, where a
+            # Hebrew order carries it: "לכבות מזגן חדר הורים". Anything with
+            # no verb is a new sentence, and stands on its own.
+            if not clause_split.has_verb(clean_transcript(text)):
+                return text, False
+            _LOGGER.debug("putting %r in front of the pending %r", text,
+                          command)
+            return f"{clean_transcript(text)} {command}", True
         if not slot_match.names_a_room(text):
             # The speaker answered with something other than a room, which
             # means they moved on. Their new sentence stands on its own.
@@ -274,7 +309,7 @@ class NeedleConversationEntity(conversation.ConversationEntity):
         return f"{command} {text}", True
 
     def _remember_pending(self, conversation_id: str | None,
-                          command: str) -> None:
+                          command: str, asked: str = _ROOM) -> None:
         """Keep the command a "באיזה חדר" was asked about.
 
         Expired entries go on the way in: a speaker who is asked which room and
@@ -282,10 +317,10 @@ class NeedleConversationEntity(conversation.ConversationEntity):
         household's lifetime that is a slow leak of whole sentences.
         """
         now = monotonic()
-        for stale in [key for key, (when, _) in self._pending.items()
+        for stale in [key for key, (when, _, _) in self._pending.items()
                       if now - when > ROOM_MEMORY_SECONDS]:
             del self._pending[stale]
-        self._pending[conversation_id or ""] = (now, command)
+        self._pending[conversation_id or ""] = (now, command, asked)
 
     def _may_ask_which_room(self, text: str, joined: bool) -> bool:
         """Is "באיזה חדר" a useful thing to say about this failure?
@@ -332,9 +367,7 @@ class NeedleConversationEntity(conversation.ConversationEntity):
         if (said := reply.social(text)) is not None:
             self._log_utterance(text, [], [], said, started, [], "social")
             response.async_set_speech(said)
-            return conversation.ConversationResult(
-                response=response, conversation_id=chat_log.conversation_id
-            )
+            return self._result(user_input, chat_log, response)
         # Coerced here rather than in the options schema: a slider hands back a
         # float, max_new_tokens reaches a ctypes call, and a selector wrapped in
         # vol.All does not reliably survive the frontend's schema serialisation.
@@ -358,9 +391,7 @@ class NeedleConversationEntity(conversation.ConversationEntity):
             self._log_utterance(text, [], [], SPEECH_CANCELLED, started, [],
                                 "cancel")
             response.async_set_speech(SPEECH_CANCELLED)
-            return conversation.ConversationResult(
-                response=response, conversation_id=chat_log.conversation_id
-            )
+            return self._result(user_input, chat_log, response)
 
         # Refuse before inference, not after, and unconditionally. The model's
         # own refusal rate is 0.0% and its false-actuation rate is ~100%, so
@@ -380,9 +411,7 @@ class NeedleConversationEntity(conversation.ConversationEntity):
             self._log_utterance(text, [], [], SPEECH_NOTHING, started, [],
                                 "off_topic")
             response.async_set_speech(SPEECH_NOTHING)
-            return conversation.ConversationResult(
-                response=response, conversation_id=chat_log.conversation_id
-            )
+            return self._result(user_input, chat_log, response)
 
         # "אל תדליק את האור" must not turn the light on. The engine has its own
         # negation check but its word list is English, and the corpus contains
@@ -393,9 +422,7 @@ class NeedleConversationEntity(conversation.ConversationEntity):
             self._log_utterance(text, [], [], SPEECH_NOTHING, started, [],
                                 "negated")
             response.async_set_speech(SPEECH_NOTHING)
-            return conversation.ConversationResult(
-                response=response, conversation_id=chat_log.conversation_id
-            )
+            return self._result(user_input, chat_log, response)
 
         # One order per clause. "turn off the light in the kitchen and close
         # the blinds in the bedroom" is two commands, and asking the model for
@@ -479,6 +506,23 @@ class NeedleConversationEntity(conversation.ConversationEntity):
                              confidence, min_conf)
                 continue
 
+            # A device named with no verb - "מזגן חדר הורים", said three times
+            # in the household's log - and the model could only guess which
+            # way; it guessed off every time. Ask, and run nothing yet. Only a
+            # sentence that is this one clause: in "תדליק את האור והמזגן" the
+            # verb is the first clause's. A value ("מזגן על 24") or a
+            # question settles to a tool that goes one way, so neither asks.
+            if (len(clauses) == 1 and not joined and calls
+                    and not clause_split.has_verb(clause)
+                    and (question := reply.which_way([
+                        repair.settle(c.get("name", ""), c.get("arguments"),
+                                      clause)[0] for c in calls]))):
+                self._remember_pending(chat_log.conversation_id, clause, _WAY)
+                self._log_utterance(text, clauses, [], question, started,
+                                    engine, "which_way")
+                response.async_set_speech(question)
+                return self._result(user_input, chat_log, response, True)
+
             for index, call in enumerate(calls):
                 outcomes.append(
                     # The clause goes with every call it produced, and so does
@@ -501,9 +545,7 @@ class NeedleConversationEntity(conversation.ConversationEntity):
             self._log_utterance(text, clauses, outcomes, SPEECH_NOTHING,
                                 started, engine)
             response.async_set_speech(SPEECH_NOTHING)
-            return conversation.ConversationResult(
-                response=response, conversation_id=chat_log.conversation_id
-            )
+            return self._result(user_input, chat_log, response)
 
         answer = reply.compose(outcomes, engine_error)
         if answer.error == reply.NO_TARGETS and self._may_ask_which_room(
@@ -519,11 +561,7 @@ class NeedleConversationEntity(conversation.ConversationEntity):
             self._log_utterance(text, clauses, outcomes, SPEECH_WHICH_ROOM,
                                 started, engine)
             response.async_set_speech(SPEECH_WHICH_ROOM)
-            return conversation.ConversationResult(
-                response=response,
-                conversation_id=chat_log.conversation_id,
-                continue_conversation=True,
-            )
+            return self._result(user_input, chat_log, response, True)
         if answer.error in (reply.NO_TARGETS, reply.NOTHING_HERE):
             response.async_set_error(
                 intent.IntentResponseErrorCode.NO_VALID_TARGETS, answer.speech)
@@ -563,6 +601,4 @@ class NeedleConversationEntity(conversation.ConversationEntity):
 
         self._log_utterance(text, clauses, outcomes, answer.speech,
                             started, engine)
-        return conversation.ConversationResult(
-            response=response, conversation_id=chat_log.conversation_id
-        )
+        return self._result(user_input, chat_log, response)

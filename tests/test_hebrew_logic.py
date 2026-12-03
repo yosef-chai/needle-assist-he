@@ -1911,7 +1911,7 @@ def test_a_room_answers_the_question_it_was_asked():
     """
     agent = _agent()
     assert agent._may_ask_which_room("תכבה את האור", joined=False)
-    agent._pending["c1"] = (EXEC.monotonic(), "תכבה את האור")
+    agent._pending["c1"] = (EXEC.monotonic(), "תכבה את האור", "room")
     assert agent._joined_with_pending(_Input("בסלון")) == (
         "תכבה את האור בסלון", True)
 
@@ -1920,7 +1920,7 @@ def test_a_room_answers_the_question_it_was_asked():
 def test_the_pending_command_is_used_once_and_dropped():
     """A stale command must not attach itself to an unrelated sentence."""
     agent = _agent()
-    agent._pending["c1"] = (EXEC.monotonic(), "תכבה את האור")
+    agent._pending["c1"] = (EXEC.monotonic(), "תכבה את האור", "room")
     agent._joined_with_pending(_Input("בסלון"))
     # Consumed. The next turn stands on its own.
     assert agent._joined_with_pending(_Input("בסלון")) == ("בסלון", False)
@@ -1930,7 +1930,7 @@ def test_the_pending_command_is_used_once_and_dropped():
 def test_a_follow_up_that_is_not_a_room_stands_on_its_own():
     """The speaker moved on. Their new sentence is not part of the old one."""
     agent = _agent()
-    agent._pending["c1"] = (EXEC.monotonic(), "תכבה את האור")
+    agent._pending["c1"] = (EXEC.monotonic(), "תכבה את האור", "room")
     assert agent._joined_with_pending(_Input("תנגן מוזיקה")) == (
         "תנגן מוזיקה", False)
 
@@ -4416,3 +4416,50 @@ def test_an_unknown_state_is_neither_yes_nor_no():
     assert ANSWER.answer_yes_no("on", [("מנורת מקלחת", "unknown", "לא ידוע")],
                                 every=False) == "המצב של מנורת מקלחת לא ידוע"
     assert ANSWER.outdoor_humidity(92.0) == "הלחות בחוץ 92 אחוז"
+
+
+# -- round 12: the household's log, 2026-11-05 to 2026-12-03 -------------------
+
+@pytest.mark.parametrize("heard, said", [
+    ("פנגן שירים של בי.ג'יי אלן ווקר", "תנגן שירים של בי.ג'יי אלן ווקר"),
+    ("מזגן שירים של נפתלי קמפל", "תנגן שירים של נפתלי קמפל"),
+    ("תכבד גם הסגן בסלון", "תכבה גם המזגן בסלון"),
+    # Neither half on its own: a deputy, respect, and an air conditioner.
+    ("הסגן של המפקד", "הסגן של המפקד"),
+    ("תכבד את אבא", "תכבד את אבא"),
+    ("מזגן חדר הורים", "מזגן חדר הורים"),
+    ("תדליק את המזגן", "תדליק את המזגן"),
+])
+def test_what_the_households_speech_to_text_misheard(heard, said):
+    assert HEB.clean_transcript(heard) == said
+
+
+def test_tafil_switches_a_light_on():
+    """"תפעיל את התאורה במזגרון" shipped as a toggle."""
+    tool, _ = REPAIR.settle("light_control", {"action": "flip"},
+                            "תפעיל את התאורה במסדרון")
+    assert tool == "light_turn_on"
+
+
+@pytest.mark.parametrize("query, kept", [
+    ("צור טיימר לדקה", False),
+    ("תפעיל טיימר לשתי דקות", False),
+    ("שים לי טיימר של 10 דקות לפסטה", True),
+])
+def test_a_timer_is_named_only_for_what_it_is_for(query, kept):
+    _, args = REPAIR.settle("timer_control",
+                            {"action": "start", "name": "pasta"}, query)
+    assert ("name" in args) is kept
+
+
+def test_the_sentence_says_what_kind_of_music():
+    _, args = REPAIR.settle("music_play", {"media_type": "playlist"},
+                            "תנגן שירים של נפתלי קמפל")
+    assert args["media_type"] == "artist"
+
+
+@pytest.mark.parametrize("text, verb", [
+    ("מזגן חדר הורים", False), ("חדר הורים, מזגן חדר הורים", False),
+    ("תדליק את האור", True), ("תכבה את המזגן", True)])
+def test_a_bare_device_name_has_no_verb(text, verb):
+    assert CLAUSE.has_verb(text) is verb
